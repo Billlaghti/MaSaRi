@@ -1,0 +1,46 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+
+const rulesPath = path.resolve(__dirname, 'firestore.rules');
+const rulesContent = fs.readFileSync(rulesPath, 'utf8');
+
+describe('Firestore security rules invariants (MaSaRi)', () => {
+  it('includes a global default-deny fallback rule', () => {
+    expect(rulesContent).toContain('match /{document=**}');
+    expect(rulesContent).toContain('allow read, write: if false;');
+  });
+
+  it('never uses wide-open allow read, write: if true', () => {
+    expect(rulesContent).not.toMatch(/allow\s+(read|write)\s*:\s*if\s+true\b/);
+  });
+
+  it('prevents user enumeration and role escalation on /users/{userId}', () => {
+    expect(rulesContent).toContain('match /users/{userId}');
+    expect(rulesContent).toContain('allow list: if false;');
+    expect(rulesContent).toContain('incoming().role == existing().role');
+    expect(rulesContent).toContain("incoming().get('businessId', '') == existing().get('businessId', '')");
+  });
+
+  it('isolates PII to /users/{userId}/private/info and protects /ticketCodes from listing', () => {
+    expect(rulesContent).toContain('match /private/{docId}');
+    expect(rulesContent).toContain("docId == 'info'");
+    expect(rulesContent).toContain('match /ticketCodes/{code}');
+    expect(rulesContent).toContain('allow get: if isValidTicketCode(code);');
+  });
+
+  it('locks businessMode and ownerUid after business creation', () => {
+    expect(rulesContent).toContain('incoming().ownerUid == existing().ownerUid');
+    expect(rulesContent).toContain('incoming().businessMode == existing().businessMode');
+  });
+
+  it('restricts customer ticket updates strictly to cancelling while waiting or called', () => {
+    expect(rulesContent).toContain("existing().status in ['waiting', 'called']");
+    expect(rulesContent).toContain("incoming().status == 'cancelled'");
+    expect(rulesContent).toContain("affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt'])");
+  });
+
+  it('enforces email verification for authenticated writes', () => {
+    expect(rulesContent).toContain('request.auth.token.email_verified == true');
+  });
+});

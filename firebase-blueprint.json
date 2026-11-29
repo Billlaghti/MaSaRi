@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user account profile and role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin", "customer"] },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "fullName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII and notification preferences for a user.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "emailVerified": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "emailVerified", "notificationsEnabled", "soundEnabled", "updatedAt"]
+    },
+    "FcmToken": {
+      "title": "FcmToken",
+      "description": "Registered Firebase Cloud Messaging web push device token.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "platform": { "type": "string", "enum": ["web"] },
+        "userAgent": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "platform", "updatedAt"]
+    },
+    "UserTicketRef": {
+      "title": "UserTicketRef",
+      "description": "Customer-owned index pointer to a ticket created in a business.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "queueId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "joinedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "businessId", "queueId", "number", "joinedAt", "createdAt"]
+    },
+    "CompanyUsername": {
+      "title": "CompanyUsername",
+      "description": "Globally unique 1-3 character alphanumeric business prefix registry.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 3, "pattern": "^[A-Z0-9]{1,3}$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "businessId", "ownerUid", "createdAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Tenant business organization owning branches, queues, and tickets.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "businessNameAr": { "type": "string", "maxLength": 100 },
+        "companyUsername": { "type": "string", "minLength": 1, "maxLength": 3, "pattern": "^[A-Z0-9]{1,3}$" },
+        "businessMode": { "type": "string", "enum": ["queue", "orders"] },
+        "defaultAvgServiceMin": { "type": "number" },
+        "defaultMaxQueueSize": { "type": "number" },
+        "notificationsEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "businessName", "companyUsername", "businessMode", "defaultAvgServiceMin", "defaultMaxQueueSize", "notificationsEnabled", "soundEnabled", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Authorized staff/admin membership within a business.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "fullName", "addedBy", "createdAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Physical branch belonging to a business.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nameAr": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 200 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "name", "active", "createdAt", "updatedAt"]
+    },
+    "Queue": {
+      "title": "Queue",
+      "description": "Service queue belonging to a business branch.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "nameAr": { "type": "string", "maxLength": 100 },
+        "prefix": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "avgServiceMin": { "type": "number" },
+        "maxSize": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "paused"] },
+        "enabled": { "type": "boolean" },
+        "ticketCounter": { "type": "number" },
+        "defaultWindow": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "branchId", "name", "prefix", "avgServiceMin", "maxSize", "status", "enabled", "ticketCounter", "createdAt", "updatedAt"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Digital queue ticket issued to a customer or walk-in guest.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "queueId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "number": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "status": { "type": "string", "enum": ["waiting", "called", "serving", "completed", "cancelled"] },
+        "source": { "type": "string", "enum": ["online", "walkin"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "priority": { "type": "boolean" },
+        "window": { "type": "string", "maxLength": 20 },
+        "joinedAt": { "type": "number" },
+        "calledAt": { "type": "number" },
+        "servingAt": { "type": "number" },
+        "completedAt": { "type": "number" },
+        "cancelledAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "queueId", "branchId", "number", "status", "source", "createdBy", "priority", "joinedAt", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Deduplicated queue event notification for a ticket.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["created", "twoAhead", "oneAhead", "called", "skipped", "recalled", "cancelled", "completed", "queuePaused", "queueResumed"] },
+        "position": { "type": "number" },
+        "window": { "type": "string", "maxLength": 20 },
+        "queueName": { "type": "string", "maxLength": 100 },
+        "ticketNumber": { "type": "string", "maxLength": 12 },
+        "read": { "type": "boolean" },
+        "pushSent": { "type": "boolean" },
+        "timestamp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "ticketId", "type", "read", "pushSent", "timestamp", "createdAt", "updatedAt"]
+    },
+    "PublicDisplay": {
+      "title": "PublicDisplay",
+      "description": "Non-PII public display snapshot for a queue TV screen.",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "queueId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "branchName": { "type": "string", "maxLength": 100 },
+        "branchNameAr": { "type": "string", "maxLength": 100 },
+        "queueName": { "type": "string", "maxLength": 100 },
+        "queueNameAr": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["open", "paused"] },
+        "enabled": { "type": "boolean" },
+        "servingNumber": { "type": "string", "maxLength": 12 },
+        "servingWindow": { "type": "string", "maxLength": 20 },
+        "nextNumber": { "type": "string", "maxLength": 12 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessId", "queueId", "queueName", "status", "enabled", "updatedAt"]
+    },
+    "TicketCodeIndex": {
+      "title": "TicketCodeIndex",
+      "description": "Non-PII ticket lookup document keyed by unique ticket code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "queueId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 100 },
+        "branchName": { "type": "string", "maxLength": 100 },
+        "branchNameAr": { "type": "string", "maxLength": 100 },
+        "queueName": { "type": "string", "maxLength": 100 },
+        "queueNameAr": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["waiting", "called", "serving", "completed", "cancelled"] },
+        "window": { "type": "string", "maxLength": 20 },
+        "joinedAt": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ticketId", "businessId", "queueId", "status", "joinedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User role and non-PII account metadata."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only PII and notification preferences."
+    },
+    "/users/{userId}/fcmTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmToken" },
+      "description": "Owner-only FCM push registration tokens."
+    },
+    "/users/{userId}/ticketRefs/{ticketId}": {
+      "schema": { "$ref": "#/entities/UserTicketRef" },
+      "description": "Customer-owned index of tickets created across businesses."
+    },
+    "/companyUsernames/{code}": {
+      "schema": { "$ref": "#/entities/CompanyUsername" },
+      "description": "Global uniqueness lock for 1-3 character company usernames."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Business tenant profile and default queue configuration."
+    },
+    "/businesses/{businessId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/BusinessMember" },
+      "description": "Business staff and owner membership records."
+    },
+    "/businesses/{businessId}/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Branches belonging to a business."
+    },
+    "/businesses/{businessId}/queues/{queueId}": {
+      "schema": { "$ref": "#/entities/Queue" },
+      "description": "Queues belonging to a business branch."
+    },
+    "/businesses/{businessId}/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Queue tickets scoped to a business."
+    },
+    "/businesses/{businessId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Deduplicated ticket notifications scoped to a business."
+    },
+    "/businesses/{businessId}/publicDisplay/{queueId}": {
+      "schema": { "$ref": "#/entities/PublicDisplay" },
+      "description": "Public TV display snapshot without customer PII."
+    },
+    "/ticketCodes/{code}": {
+      "schema": { "$ref": "#/entities/TicketCodeIndex" },
+      "description": "Direct-lookup ticket status index without customer PII."
+    }
+  }
+}

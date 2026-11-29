@@ -1,0 +1,443 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useI18n } from '../context/I18nContext';
+import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../components/ui/ToastProvider';
+import { useDialog } from '../components/ui/DialogProvider';
+import { NotificationsDrawer } from '../components/common/NotificationsDrawer';
+import { updateCustomerContact } from '../services/authService';
+import { getBusiness, listBranches, listQueues } from '../services/businessService';
+import { registerWebPushToken } from '../services/messagingService';
+import { listCustomerNotifications } from '../services/notificationService';
+import {
+  cancelTicket,
+  getTicket,
+  positionInQueue,
+  subscribeCustomerTicketRefs,
+  subscribeQueueTickets,
+} from '../services/queueService';
+import { estimateWaitMinutes, formatDateTime } from '../utils/format';
+import type { NotificationRecord, Ticket, UserTicketRef } from '../types/models';
+
+interface DetailedTicket {
+  ticket: Ticket;
+  businessName: string;
+  branchName: string;
+  queueName: string;
+  avgServiceMin: number;
+}
+
+export const CustomerDashboardPage: React.FC = () => {
+  const { firebaseUser, profile, privateInfo, refreshProfile, signOut } = useAuth();
+  const { lang, toggleLang, t } = useI18n();
+  const { theme, toggleTheme } = useTheme();
+  const { toast } = useToast();
+  const { confirmDialog, promptDialog } = useDialog();
+  const navigate = useNavigate();
+
+  const [ticketRefs, setTicketRefs] = useState<UserTicketRef[]>([]);
+  const [detailed, setDetailed] = useState<DetailedTicket[]>([]);
+  const [loadingTickets, setLoadingTickets] = useState(true);
+  const [activePosition, setActivePosition] = useState<number>(0);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  const loadTicketDetails = useCallback(
+    async (refs: UserTicketRef[]) => {
+      if (!refs.length) {
+        setDetailed([]);
+        setLoadingTickets(false);
+        return;
+      }
+
+      setLoadingTickets(true);
+      try {
+        const byBiz = new Map<string, UserTicketRef[]>();
+        refs.forEach((r) => {
+          const list = byBiz.get(r.businessId) || [];
+          list.push(r);
+          byBiz.set(r.businessId, list);
+        });
+
+        const rows: DetailedTicket[] = [];
+        for (const [bizId, bizRefs] of byBiz) {
+          const [business, branches, queues, fetchedTickets] = await Promise.all([
+            getBusiness(bizId),
+            listBranches(bizId),
+            listQueues(bizId),
+            Promise.all(bizRefs.map((r) => getTicket(bizId, r.ticketId))),
+          ]);
+
+          const branchById = new Map(branches.map((b) => [b.id, b]));
+          const queueById = new Map(queues.map((q) => [q.id, q]));
+
+          for (const tk of fetchedTickets) {
+            if (!tk) continue;
+            const queue = queueById.get(tk.queueId);
+            const branch = queue ? branchById.get(queue.branchId) : undefined;
+            rows.push({
+              ticket: tk,
+              businessName:
+                (lang === 'ar' && business?.businessNameAr
+                  ? business.businessNameAr
+                  : business?.businessName) || '',
+              branchName: branch
+                ? lang === 'ar' && branch.nameAr
+                  ? branch.nameAr
+                  : branch.name
+                : '',
+              queueName: queue
+                ? lang === 'ar' && queue.nameAr
+                  ? queue.nameAr
+                  : queue.name
+                : '',
+              avgServiceMin: queue?.avgServiceMin || 5,
+            });
+          }
+        }
+        rows.sort((a, b) => b.ticket.joinedAt - a.ticket.joinedAt);
+        setDetailed(rows);
+      } finally {
+        setLoadingTickets(false);
+      }
+    },
+    [lang]
+  );
+
+  const loadNotifications = useCallback(async () => {
+    if (!firebaseUser || !ticketRefs.length) {
+      setNotifications([]);
+      return;
+    }
+    const items = await listCustomerNotifications(firebaseUser.uid, ticketRefs);
+    setNotifications(items);
+  }, [firebaseUser, ticketRefs]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    return subscribeCustomerTicketRefs(firebaseUser.uid, (refs) => {
+      setTicketRefs(refs);
+      loadTicketDetails(refs);
+    });
+  }, [firebaseUser, loadTicketDetails]);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications]);
+
+  const currentActive = detailed.find((d) =>
+    ['waiting', 'called', 'serving'].includes(d.ticket.status)
+  );
+  const lastTicket = detailed[0];
+
+  useEffect(() => {
+    if (!currentActive) {
+      setActivePosition(0);
+      return;
+    }
+    return subscribeQueueTickets(
+      currentActive.ticket.businessId,
+      currentActive.ticket.queueId,
+      (queueTickets) => {
+        const updatedSelf = queueTickets.find((tk) => tk.id === currentActive.ticket.id);
+        if (updatedSelf && updatedSelf.status !== currentActive.ticket.status) {
+          loadTicketDetails(ticketRefs);
+          loadNotifications();
+        }
+        setActivePosition(positionInQueue(queueTickets, currentActive.ticket.id));
+      }
+    );
+  }, [currentActive, ticketRefs, loadTicketDetails, loadNotifications]);
+
+  const handleEditPhone = async () => {
+    if (!firebaseUser) return;
+    const nextPhone = await promptDialog({
+      title: t('phone'),
+      label: t('phone'),
+      defaultValue: privateInfo?.phone || '',
+      confirmLabel: t('save'),
+    });
+    if (nextPhone === null) return;
+    await updateCustomerContact(firebaseUser.uid, { phone: nextPhone });
+    await refreshProfile();
+    toast(t('savedSuccessfully'), 'success');
+  };
+
+  const handleEnablePush = async () => {
+    if (!firebaseUser) return;
+    const res = await registerWebPushToken(firebaseUser.uid);
+    if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
+    else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
+    else if (res.status === 'missing_vapid') toast(t('pushNotConfiguredVapid'), 'info', 4500);
+    else toast(t('pushNotificationsUnsupported'), 'warning');
+  };
+
+  const handleCancelCurrent = async () => {
+    if (!currentActive) return;
+    const ok = await confirmDialog({
+      message: t('areYouSure'),
+      confirmLabel: t('yes'),
+      danger: true,
+    });
+    if (!ok) return;
+    await cancelTicket(currentActive.ticket.businessId, currentActive.ticket, false);
+    toast(t('ticketCancelled'), 'success');
+    await loadTicketDetails(ticketRefs);
+    await loadNotifications();
+  };
+
+  const handleLogout = async () => {
+    await signOut();
+    navigate('/landing', { replace: true });
+  };
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+  const finishedStatuses = new Set(['completed', 'cancelled']);
+  const finishedList = detailed.filter((d) => finishedStatuses.has(d.ticket.status));
+
+  return (
+    <main className="app-main" style={{ paddingTop: 24, maxWidth: 680 }}>
+      <div className="flex-between fade-in">
+        <h1 style={{ fontSize: 22 }}>{t('customerDashboard')}</h1>
+        <div className="header-controls">
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ position: 'relative' }}
+            onClick={() => setNotifOpen(true)}
+            aria-label={t('notifications')}
+          >
+            <span className="material-symbols-rounded">notifications</span>
+            {unreadCount > 0 && <span className="notif-badge" />}
+          </button>
+          <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t('theme')}>
+            <span className="material-symbols-rounded">
+              {theme === 'dark' ? 'dark_mode' : 'light_mode'}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn lang-toggle-btn"
+            onClick={toggleLang}
+            aria-label={t('language')}
+          >
+            {lang === 'en' ? 'AR' : 'EN'}
+          </button>
+          <button type="button" className="icon-btn" onClick={handleLogout} aria-label={t('logout')}>
+            <span className="material-symbols-rounded">logout</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="section-title">{t('profile')}</div>
+      <div className="card settings-group">
+        <div className="option-row">
+          <span>{t('fullName')}</span>
+          <span>{profile?.fullName || firebaseUser?.displayName || ''}</span>
+        </div>
+        <div className="option-row">
+          <span>{t('email')}</span>
+          <span>{privateInfo?.email || firebaseUser?.email || t('none')}</span>
+        </div>
+        <div className="option-row">
+          <span>{t('emailVerification')}</span>
+          <span className={`badge ${firebaseUser?.emailVerified ? 'badge--open' : 'badge--waiting'}`}>
+            <span className="badge__dot" />
+            {firebaseUser?.emailVerified ? t('verified') : t('notVerified')}
+          </span>
+        </div>
+        <div className="option-row">
+          <span>{t('phone')}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{privateInfo?.phone || t('none')}</span>
+            <button type="button" className="icon-btn" style={{ width: 32, height: 32 }} onClick={handleEditPhone}>
+              <span className="material-symbols-rounded" style={{ fontSize: 16 }}>edit</span>
+            </button>
+          </div>
+        </div>
+        <div className="option-row">
+          <span>{t('enablePushNotifications')}</span>
+          <button type="button" className="btn btn--secondary btn--sm" onClick={handleEnablePush}>
+            <span className="material-symbols-rounded" style={{ fontSize: 16 }}>notifications_active</span>
+            <span>{t('enablePushNotifications')}</span>
+          </button>
+        </div>
+      </div>
+
+      {currentActive && (
+        <div style={{ marginTop: 16 }}>
+          <div className="section-title mt-0">{t('currentTicket')}</div>
+          <div className="card fade-in">
+            <div className="flex-between">
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{currentActive.businessName}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>
+                  {currentActive.branchName} · {currentActive.queueName}
+                </div>
+              </div>
+              <span className={`badge badge--${currentActive.ticket.status}`}>
+                <span className="badge__dot" />
+                {t(currentActive.ticket.status)}
+              </span>
+            </div>
+
+            <div className="ticket-number" style={{ marginTop: 10 }}>
+              {currentActive.ticket.number}
+            </div>
+
+            <div className="ticket-meta-grid" style={{ marginTop: 14 }}>
+              <div className="ticket-meta-grid__item">
+                <div className="ticket-meta-grid__value">
+                  {currentActive.ticket.status === 'waiting' ? activePosition || 1 : '—'}
+                </div>
+                <div className="ticket-meta-grid__label">{t('currentPosition')}</div>
+              </div>
+              <div className="ticket-meta-grid__item">
+                <div className="ticket-meta-grid__value">
+                  {currentActive.ticket.status === 'waiting'
+                    ? `~${estimateWaitMinutes(activePosition || 1, currentActive.avgServiceMin)}`
+                    : '—'}
+                </div>
+                <div className="ticket-meta-grid__label">{t('estWait')}</div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+              <Link
+                to={`/ticket-status?ticket=${currentActive.ticket.id}&biz=${currentActive.ticket.businessId}&code=${currentActive.ticket.number}`}
+                className="btn btn--primary"
+                style={{ flex: 1 }}
+              >
+                <span className="material-symbols-rounded">visibility</span>
+                <span>{t('viewDetails')}</span>
+              </Link>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                style={{ flex: 1 }}
+                onClick={handleCancelCurrent}
+              >
+                <span className="material-symbols-rounded">close</span>
+                <span>{t('cancelTicket')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lastTicket && (
+        <div style={{ marginTop: 16 }}>
+          <div className="section-title mt-0">{t('myLastTicket')}</div>
+          <Link
+            to={`/ticket-status?ticket=${lastTicket.ticket.id}&biz=${lastTicket.ticket.businessId}&code=${lastTicket.ticket.number}`}
+            className="card fade-in"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div className="pick-card__icon">
+                <span className="material-symbols-rounded">history</span>
+              </div>
+              <div>
+                <div style={{ fontWeight: 700 }}>{lastTicket.ticket.number}</div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {lastTicket.businessName} · {lastTicket.branchName}
+                </div>
+              </div>
+            </div>
+            <span className={`badge badge--${lastTicket.ticket.status}`}>
+              <span className="badge__dot" />
+              {t(lastTicket.ticket.status)}
+            </span>
+          </Link>
+        </div>
+      )}
+
+      <div className="quick-actions" style={{ marginTop: 16 }}>
+        <Link to="/join" className="card quick-action" style={{ gridColumn: '1 / -1' }}>
+          <span className="material-symbols-rounded">confirmation_number</span>
+          <span>{t('joinBook')}</span>
+        </Link>
+      </div>
+
+      <div className="section-title">{t('recentActivity')}</div>
+      <div className="card settings-group">
+        {loadingTickets ? (
+          <div className="skeleton-row">
+            <div className="skeleton skeleton--pill" />
+            <div className="skeleton skeleton--line" />
+          </div>
+        ) : detailed.length === 0 ? (
+          <div className="empty-state">
+            <span className="material-symbols-rounded empty-state__icon">history</span>
+            <p className="empty-state__msg">{t('noActivityYet')}</p>
+          </div>
+        ) : (
+          detailed.slice(0, 10).map((d) => (
+            <div key={d.ticket.id} className="option-row" style={{ alignItems: 'flex-start' }}>
+              <div>
+                <div style={{ fontWeight: 600 }}>
+                  {d.businessName} · {d.branchName}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {d.queueName} · {d.ticket.number}
+                </div>
+                <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                  {formatDateTime(d.ticket.joinedAt, lang)}
+                </div>
+              </div>
+              <span className={`badge badge--${d.ticket.status}`}>
+                <span className="badge__dot" />
+                {t(d.ticket.status)}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="section-title">{t('queueHistory')}</div>
+      <div className="card settings-group">
+        {finishedList.length === 0 ? (
+          <div className="empty-state">
+            <span className="material-symbols-rounded empty-state__icon">view_list</span>
+            <p className="empty-state__msg">{t('noHistoryYet')}</p>
+          </div>
+        ) : (
+          finishedList.slice(0, 20).map((d) => (
+            <div key={d.ticket.id} className="option-row" style={{ alignItems: 'flex-start' }}>
+              <div>
+                <div style={{ fontWeight: 600 }}>
+                  {d.businessName} · {d.branchName}
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {d.queueName} · {d.ticket.number}
+                </div>
+                <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                  {formatDateTime(d.ticket.joinedAt, lang)}
+                </div>
+              </div>
+              <span className={`badge badge--${d.ticket.status}`}>
+                <span className="badge__dot" />
+                {t(d.ticket.status)}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      <NotificationsDrawer
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        notifications={notifications}
+        userId={firebaseUser?.uid}
+        canMarkRead
+        onChanged={loadNotifications}
+      />
+    </main>
+  );
+};

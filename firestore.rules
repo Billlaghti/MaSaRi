@@ -1,0 +1,710 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompanyCode(code) {
+      return code is string && code.size() >= 1 && code.size() <= 3 && code.matches('^[A-Z0-9]{1,3}$');
+    }
+
+    function isValidTicketCode(code) {
+      return code is string && code.size() >= 1 && code.size() <= 12 && code.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBusinessOwner(businessId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isBusinessStaff(businessId) {
+      return isVerifiedUser()
+        && (
+          isBusinessOwner(businessId)
+          || exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid))
+        );
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'fullName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'fullName', 'photoURL', 'businessId', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.role in ['admin', 'customer']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['email', 'emailVerified', 'notificationsEnabled', 'soundEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'phone', 'emailVerified', 'notificationsEnabled', 'soundEnabled', 'updatedAt'])
+        && data.email is string && data.email.size() <= 200
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && data.emailVerified is bool
+        && data.notificationsEnabled is bool
+        && data.soundEnabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFcmToken(data) {
+      return data.keys().hasAll(['token', 'platform', 'updatedAt'])
+        && data.keys().hasOnly(['token', 'platform', 'userAgent', 'updatedAt'])
+        && data.token is string && data.token.size() >= 10 && data.token.size() <= 500
+        && data.platform == 'web'
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserTicketRef(data, ticketId) {
+      return data.keys().hasAll(['ticketId', 'businessId', 'queueId', 'number', 'joinedAt', 'createdAt'])
+        && data.keys().hasOnly(['ticketId', 'businessId', 'queueId', 'number', 'joinedAt', 'createdAt'])
+        && data.ticketId == ticketId
+        && isValidId(data.ticketId)
+        && isValidId(data.businessId)
+        && isValidId(data.queueId)
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 12
+        && data.joinedAt is number && data.joinedAt > 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCompanyUsername(data, code) {
+      return data.keys().hasAll(['code', 'businessId', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['code', 'businessId', 'ownerUid', 'createdAt'])
+        && data.code == code
+        && isValidCompanyCode(data.code)
+        && isValidId(data.businessId)
+        && data.ownerUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'businessName', 'companyUsername', 'businessMode',
+          'defaultAvgServiceMin', 'defaultMaxQueueSize', 'notificationsEnabled',
+          'soundEnabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'businessName', 'businessNameAr', 'companyUsername', 'businessMode',
+          'defaultAvgServiceMin', 'defaultMaxQueueSize', 'notificationsEnabled',
+          'soundEnabled', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 100
+        && (!('businessNameAr' in data) || (data.businessNameAr is string && data.businessNameAr.size() <= 100))
+        && isValidCompanyCode(data.companyUsername)
+        && data.businessMode in ['queue', 'orders']
+        && data.defaultAvgServiceMin is number && data.defaultAvgServiceMin >= 1 && data.defaultAvgServiceMin <= 240
+        && data.defaultMaxQueueSize is number && data.defaultMaxQueueSize >= 1 && data.defaultMaxQueueSize <= 5000
+        && data.notificationsEnabled is bool
+        && data.soundEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll(['uid', 'role', 'fullName', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'role', 'fullName', 'addedBy', 'createdAt'])
+        && data.uid == memberId
+        && isValidId(data.uid)
+        && data.role in ['owner', 'staff']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && isValidId(data.addedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBranch(data, businessId) {
+      return data.keys().hasAll(['businessId', 'name', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['businessId', 'name', 'nameAr', 'city', 'address', 'active', 'createdAt', 'updatedAt'])
+        && data.businessId == businessId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('nameAr' in data) || (data.nameAr is string && data.nameAr.size() <= 100))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 200))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQueue(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'branchId', 'name', 'prefix', 'avgServiceMin',
+          'maxSize', 'status', 'enabled', 'ticketCounter', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'branchId', 'name', 'nameAr', 'prefix', 'avgServiceMin',
+          'maxSize', 'status', 'enabled', 'ticketCounter', 'defaultWindow', 'createdAt', 'updatedAt'
+        ])
+        && data.businessId == businessId
+        && isValidId(data.branchId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('nameAr' in data) || (data.nameAr is string && data.nameAr.size() <= 100))
+        && data.prefix is string && data.prefix.size() >= 1 && data.prefix.size() <= 4
+        && data.avgServiceMin is number && data.avgServiceMin >= 1 && data.avgServiceMin <= 240
+        && data.maxSize is number && data.maxSize >= 1 && data.maxSize <= 5000
+        && data.status in ['open', 'paused']
+        && data.enabled is bool
+        && data.ticketCounter is number && data.ticketCounter >= 0
+        && (!('defaultWindow' in data) || (data.defaultWindow is string && data.defaultWindow.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicket(data, businessId) {
+      return data.keys().hasAll([
+          'businessId', 'queueId', 'branchId', 'number', 'status',
+          'source', 'createdBy', 'priority', 'joinedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessId', 'queueId', 'branchId', 'number', 'status', 'source',
+          'customerId', 'customerName', 'createdBy', 'priority', 'window',
+          'joinedAt', 'calledAt', 'servingAt', 'completedAt', 'cancelledAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.businessId == businessId
+        && isValidId(data.queueId)
+        && isValidId(data.branchId)
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 12
+        && data.status in ['waiting', 'called', 'serving', 'completed', 'cancelled']
+        && data.source in ['online', 'walkin']
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100))
+        && isValidId(data.createdBy)
+        && data.priority is bool
+        && (!('window' in data) || (data.window is string && data.window.size() <= 20))
+        && data.joinedAt is number && data.joinedAt > 0
+        && (!('calledAt' in data) || data.calledAt == null || data.calledAt is number)
+        && (!('servingAt' in data) || data.servingAt == null || data.servingAt is number)
+        && (!('completedAt' in data) || data.completedAt == null || data.completedAt is number)
+        && (!('cancelledAt' in data) || data.cancelledAt == null || data.cancelledAt is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, businessId) {
+      return data.keys().hasAll(['businessId', 'ticketId', 'type', 'read', 'pushSent', 'timestamp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'businessId', 'ticketId', 'customerId', 'type', 'position',
+          'window', 'queueName', 'ticketNumber', 'read', 'pushSent',
+          'timestamp', 'createdAt', 'updatedAt'
+        ])
+        && data.businessId == businessId
+        && isValidId(data.ticketId)
+        && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
+        && data.type in ['created', 'twoAhead', 'oneAhead', 'called', 'skipped', 'recalled', 'cancelled', 'completed', 'queuePaused', 'queueResumed']
+        && (!('position' in data) || data.position is number)
+        && (!('window' in data) || (data.window is string && data.window.size() <= 20))
+        && (!('queueName' in data) || (data.queueName is string && data.queueName.size() <= 100))
+        && (!('ticketNumber' in data) || (data.ticketNumber is string && data.ticketNumber.size() <= 12))
+        && data.read is bool
+        && data.pushSent is bool
+        && data.timestamp is number && data.timestamp > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicDisplay(data, businessId, queueId) {
+      return data.keys().hasAll(['businessId', 'queueId', 'queueName', 'status', 'enabled', 'updatedAt'])
+        && data.keys().hasOnly([
+          'businessId', 'queueId', 'branchName', 'branchNameAr', 'queueName',
+          'queueNameAr', 'status', 'enabled', 'servingNumber', 'servingWindow',
+          'nextNumber', 'updatedAt'
+        ])
+        && data.businessId == businessId
+        && data.queueId == queueId
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 100))
+        && (!('branchNameAr' in data) || (data.branchNameAr is string && data.branchNameAr.size() <= 100))
+        && data.queueName is string && data.queueName.size() >= 1 && data.queueName.size() <= 100
+        && (!('queueNameAr' in data) || (data.queueNameAr is string && data.queueNameAr.size() <= 100))
+        && data.status in ['open', 'paused']
+        && data.enabled is bool
+        && (!('servingNumber' in data) || (data.servingNumber is string && data.servingNumber.size() <= 12))
+        && (!('servingWindow' in data) || (data.servingWindow is string && data.servingWindow.size() <= 20))
+        && (!('nextNumber' in data) || (data.nextNumber is string && data.nextNumber.size() <= 12))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketCodeIndex(data, code) {
+      return data.keys().hasAll(['code', 'ticketId', 'businessId', 'queueId', 'status', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'code', 'ticketId', 'businessId', 'queueId', 'businessName',
+          'branchName', 'branchNameAr', 'queueName', 'queueNameAr',
+          'status', 'window', 'joinedAt', 'updatedAt'
+        ])
+        && data.code == code
+        && isValidTicketCode(data.code)
+        && isValidId(data.ticketId)
+        && isValidId(data.businessId)
+        && isValidId(data.queueId)
+        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 100))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 100))
+        && (!('branchNameAr' in data) || (data.branchNameAr is string && data.branchNameAr.size() <= 100))
+        && (!('queueName' in data) || (data.queueName is string && data.queueName.size() <= 100))
+        && (!('queueNameAr' in data) || (data.queueNameAr is string && data.queueNameAr.size() <= 100))
+        && data.status in ['waiting', 'called', 'serving', 'completed', 'cancelled']
+        && (!('window' in data) || (data.window is string && data.window.size() <= 20))
+        && data.joinedAt is number && data.joinedAt > 0
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Users (Owner-Only PII + Role Immutability)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'customer' && (!('businessId' in incoming()) || incoming().businessId == ''))
+          || (
+            incoming().role == 'admin'
+            && 'businessId' in incoming()
+            && isValidId(incoming().businessId)
+            && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))
+            && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().get('businessId', '') == existing().get('businessId', '')
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'photoURL', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivate(incoming())
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /fcmTokens/{tokenId} {
+        allow get: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(tokenId)
+          && isValidFcmToken(incoming())
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
+      }
+
+      match /ticketRefs/{ticketId} {
+        allow get: if isValidId(userId) && isValidId(ticketId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(ticketId)
+          && isValidUserTicketRef(incoming(), ticketId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(ticketId))
+          && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(ticketId)).data.customerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // Global Company Username Registry
+    // =========================================================================
+    match /companyUsernames/{code} {
+      allow get: if isValidCompanyCode(code);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidCompanyCode(code)
+        && isValidCompanyUsername(incoming(), code)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidCompanyCode(code)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Businesses (Multi-Tenant Isolation Root)
+    // =========================================================================
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername))
+        && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.businessId == businessId
+        && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.ownerUid == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isBusinessOwner(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().businessMode == existing().businessMode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().companyUsername == existing().companyUsername
+          || (
+            existsAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername))
+            && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.businessId == businessId
+            && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.ownerUid == request.auth.uid
+          )
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'businessName', 'businessNameAr', 'companyUsername',
+          'defaultAvgServiceMin', 'defaultMaxQueueSize',
+          'notificationsEnabled', 'soundEnabled', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // Staff Membership Subcollection
+      match /members/{memberId} {
+        allow get: if isValidId(businessId) && isValidId(memberId) && isBusinessStaff(businessId);
+        allow list: if isValidId(businessId) && isBusinessStaff(businessId);
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberId)
+          && isBusinessOwner(businessId)
+          && isValidMember(incoming(), memberId)
+          && incoming().addedBy == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(memberId)
+          && isBusinessOwner(businessId)
+          && memberId != request.auth.uid;
+      }
+
+      // Branches
+      match /branches/{branchId} {
+        allow get: if isValidId(businessId) && isValidId(branchId) && isSignedIn();
+        allow list: if isValidId(businessId) && isSignedIn();
+
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(branchId)
+          && isBusinessStaff(businessId)
+          && isValidBranch(incoming(), businessId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(branchId)
+          && isBusinessStaff(businessId)
+          && isValidBranch(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'city', 'address', 'active', 'updatedAt']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(branchId)
+          && isBusinessStaff(businessId);
+      }
+
+      // Queues
+      match /queues/{queueId} {
+        allow get: if isValidId(businessId) && isValidId(queueId) && isSignedIn();
+        allow list: if isValidId(businessId) && isSignedIn();
+
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(queueId)
+          && isBusinessStaff(businessId)
+          && isValidQueue(incoming(), businessId)
+          && exists(/databases/$(database)/documents/businesses/$(businessId)/branches/$(incoming().branchId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(queueId)
+          && isValidQueue(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isBusinessStaff(businessId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'branchId', 'name', 'nameAr', 'prefix', 'avgServiceMin',
+                'maxSize', 'status', 'enabled', 'ticketCounter', 'defaultWindow', 'updatedAt'
+              ])
+            )
+            || (
+              existing().enabled == true
+              && existing().status == 'open'
+              && incoming().ticketCounter == existing().ticketCounter + 1
+              && incoming().diff(existing()).affectedKeys().hasOnly(['ticketCounter', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(queueId)
+          && isBusinessStaff(businessId);
+      }
+
+      // Tickets (Strictly Isolated)
+      match /tickets/{ticketId} {
+        allow get: if isValidId(businessId)
+          && isValidId(ticketId)
+          && isSignedIn()
+          && (
+            isBusinessStaff(businessId)
+            || resource.data.customerId == request.auth.uid
+          );
+
+        allow list: if isValidId(businessId)
+          && isSignedIn()
+          && (
+            isBusinessStaff(businessId)
+            || resource.data.customerId == request.auth.uid
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(ticketId)
+          && isValidTicket(incoming(), businessId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId))
+          && get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.enabled == true
+          && get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.status == 'open'
+          && (
+            (
+              isBusinessStaff(businessId)
+              && incoming().source in ['online', 'walkin']
+              && incoming().status == 'waiting'
+            )
+            || (
+              incoming().source == 'online'
+              && incoming().customerId == request.auth.uid
+              && incoming().status == 'waiting'
+              && incoming().priority == false
+              && (!('window' in incoming()) || incoming().window == '')
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(ticketId)
+          && isValidTicket(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Tier 1: Business Staff / Owner
+            (
+              isBusinessStaff(businessId)
+              && incoming().get('customerId', '') == existing().get('customerId', '')
+              && (
+                incoming().joinedAt == existing().joinedAt
+                || incoming().status == 'waiting'
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'queueId', 'branchId', 'status', 'priority', 'window',
+                'joinedAt', 'calledAt', 'servingAt', 'completedAt', 'cancelledAt', 'updatedAt'
+              ])
+            )
+            // Tier 2: Ticket Owner Customer can ONLY cancel while waiting or called
+            || (
+              existing().customerId == request.auth.uid
+              && existing().status in ['waiting', 'called']
+              && incoming().status == 'cancelled'
+              && incoming().customerId == existing().customerId
+              && incoming().priority == existing().priority
+              && incoming().queueId == existing().queueId
+              && incoming().joinedAt == existing().joinedAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Notifications (Deduplicated Queue Event Log)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(businessId)
+          && isValidId(notificationId)
+          && isSignedIn()
+          && (
+            isBusinessStaff(businessId)
+            || resource.data.customerId == request.auth.uid
+          );
+
+        allow list: if isValidId(businessId)
+          && isSignedIn()
+          && (
+            isBusinessStaff(businessId)
+            || resource.data.customerId == request.auth.uid
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), businessId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/businesses/$(businessId)/tickets/$(incoming().ticketId))
+          && (
+            isBusinessStaff(businessId)
+            || (
+              incoming().type in ['created', 'cancelled']
+              && incoming().customerId == request.auth.uid
+              && incoming().pushSent == false
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), businessId)
+          && incoming().businessId == existing().businessId
+          && incoming().ticketId == existing().ticketId
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              (isBusinessStaff(businessId) || existing().customerId == request.auth.uid)
+              && incoming().timestamp == existing().timestamp
+              && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt'])
+            )
+            || (
+              isBusinessStaff(businessId)
+              && existing().type == 'recalled'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['timestamp', 'read', 'updatedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // Public Display Snapshot (Zero PII — safe for TV display screens)
+      match /publicDisplay/{queueId} {
+        allow get: if isValidId(businessId) && isValidId(queueId);
+        allow list: if false;
+        allow create, update: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(queueId)
+          && isBusinessStaff(businessId)
+          && isValidPublicDisplay(incoming(), businessId, queueId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isVerifiedUser()
+          && isValidId(businessId)
+          && isValidId(queueId)
+          && isBusinessStaff(businessId);
+      }
+    }
+
+    // =========================================================================
+    // Public Ticket Code Direct Lookup (Zero PII, list explicitly disabled)
+    // =========================================================================
+    match /ticketCodes/{code} {
+      allow get: if isValidTicketCode(code);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidTicketCode(code)
+        && isValidTicketCodeIndex(incoming(), code)
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId))
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.createdBy == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidTicketCode(code)
+        && isValidTicketCodeIndex(incoming(), code)
+        && incoming().code == existing().code
+        && incoming().ticketId == existing().ticketId
+        && incoming().businessId == existing().businessId
+        && incoming().queueId == existing().queueId
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isBusinessStaff(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'window', 'updatedAt'])
+          )
+          || (
+            get(/databases/$(database)/documents/businesses/$(existing().businessId)/tickets/$(existing().ticketId)).data.customerId == request.auth.uid
+            && existing().status in ['waiting', 'called']
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}

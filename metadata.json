@@ -1,0 +1,6 @@
+{
+  "name": "MaSaRi",
+  "description": "MaSaRi is a smart queue management and digital ticketing platform featuring QR tickets, real-time queue tracking, business management, and notifications.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
