@@ -268,3 +268,25 @@ describe('Notifications deduplication & localization', () => {
     expect(ar.message).toContain('(الشباك 4)');
   });
 });
+
+describe('Firestore error serialization safety', () => {
+  it('does not double-wrap already serialized FirestoreErrorInfo errors', async () => {
+    const { handleFirestoreError, OperationType } = await import('../firebase/config');
+    const serialized = JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      authInfo: { userId: 'u_test', providerInfo: [{ providerId: 'google.com' }] },
+      operationType: OperationType.WRITE,
+      path: 'businesses/biz_1/notifications/tk_1_created',
+    });
+
+    let caught: Error | null = null;
+    try {
+      handleFirestoreError(new Error(serialized), OperationType.CREATE, 'businesses/biz_1/tickets/tk_1');
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).not.toBeNull();
+    expect(caught!.message).toBe(serialized);
+  });
+});

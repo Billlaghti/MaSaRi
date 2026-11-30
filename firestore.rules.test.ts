@@ -51,4 +51,11 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).toContain('match /companyUsernames/{code}');
     expect(rulesContent).toContain('match /members/{memberId}');
   });
+
+  it('allows idempotent notification existence checks while enforcing ticket ownership on customer notification creation', () => {
+    expect(rulesContent).toContain('match /notifications/{notificationId}');
+    expect(rulesContent).toContain('|| resource == null');
+    expect(rulesContent).toContain("incoming().type in ['created', 'cancelled']");
+    expect(rulesContent).toContain('data.customerId == request.auth.uid');
+  });
 });

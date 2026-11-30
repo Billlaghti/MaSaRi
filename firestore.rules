@@ -652,6 +652,7 @@ service cloud.firestore {
           && isSignedIn()
           && (
             isBusinessStaff(businessId)
+            || resource == null
             || resource.data.customerId == request.auth.uid
           );
 
@@ -674,6 +675,8 @@ service cloud.firestore {
             || (
               incoming().type in ['created', 'cancelled']
               && incoming().customerId == request.auth.uid
+              && 'customerId' in getAfter(/databases/$(database)/documents/businesses/$(businessId)/tickets/$(incoming().ticketId)).data
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)/tickets/$(incoming().ticketId)).data.customerId == request.auth.uid
               && incoming().pushSent == false
             )
           );

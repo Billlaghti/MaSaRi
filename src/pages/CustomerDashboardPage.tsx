@@ -64,10 +64,10 @@ export const CustomerDashboardPage: React.FC = () => {
         const rows: DetailedTicket[] = [];
         for (const [bizId, bizRefs] of byBiz) {
           const [business, branches, queues, fetchedTickets] = await Promise.all([
-            getBusiness(bizId),
-            listBranches(bizId),
-            listQueues(bizId),
-            Promise.all(bizRefs.map((r) => getTicket(bizId, r.ticketId))),
+            getBusiness(bizId).catch(() => null),
+            listBranches(bizId).catch(() => []),
+            listQueues(bizId).catch(() => []),
+            Promise.all(bizRefs.map((r) => getTicket(bizId, r.ticketId).catch(() => null))),
           ]);
 
           const branchById = new Map(branches.map((b) => [b.id, b]));
@@ -111,8 +111,12 @@ export const CustomerDashboardPage: React.FC = () => {
       setNotifications([]);
       return;
     }
-    const items = await listCustomerNotifications(firebaseUser.uid, ticketRefs);
-    setNotifications(items);
+    try {
+      const items = await listCustomerNotifications(firebaseUser.uid, ticketRefs);
+      setNotifications(items);
+    } catch (err) {
+      console.warn('Unable to load customer notifications:', err);
+    }
   }, [firebaseUser, ticketRefs]);
 
   useEffect(() => {
@@ -141,12 +145,17 @@ export const CustomerDashboardPage: React.FC = () => {
       setActivePosition(0);
       return;
     }
-    const unsubTicket = subscribeTicket(currentActiveBizId, currentActiveId, (updatedSelf) => {
-      if (updatedSelf && updatedSelf.status !== currentActiveStatus) {
-        loadTicketDetails(ticketRefs);
-        loadNotifications();
-      }
-    });
+    const unsubTicket = subscribeTicket(
+      currentActiveBizId,
+      currentActiveId,
+      (updatedSelf) => {
+        if (updatedSelf && updatedSelf.status !== currentActiveStatus) {
+          loadTicketDetails(ticketRefs);
+          loadNotifications();
+        }
+      },
+      () => undefined
+    );
     const unsubDisplay = subscribePublicDisplay(
       currentActiveBizId,
       currentActiveQueueId,
@@ -203,10 +212,15 @@ export const CustomerDashboardPage: React.FC = () => {
       danger: true,
     });
     if (!ok) return;
-    await cancelTicket(currentActive.ticket.businessId, currentActive.ticket, false);
-    toast(t('ticketCancelled'), 'success');
-    await loadTicketDetails(ticketRefs);
-    await loadNotifications();
+    try {
+      await cancelTicket(currentActive.ticket.businessId, currentActive.ticket, false);
+      toast(t('ticketCancelled'), 'success');
+      await loadTicketDetails(ticketRefs);
+      await loadNotifications();
+    } catch (err) {
+      console.error('Unable to cancel ticket:', err);
+      toast(t('unableToCancelTicket') || 'Unable to cancel ticket', 'error');
+    }
   };
 
   const handleLogout = async () => {

@@ -56,6 +56,16 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  if (error instanceof Error && error.message.startsWith('{"error":')) {
+    try {
+      const parsed = JSON.parse(error.message) as Partial<FirestoreErrorInfo>;
+      if (parsed && typeof parsed.error === 'string' && 'authInfo' in parsed) {
+        throw error;
+      }
+    } catch (inner) {
+      if (inner === error) throw error;
+    }
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

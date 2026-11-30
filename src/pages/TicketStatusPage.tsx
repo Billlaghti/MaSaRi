@@ -89,31 +89,46 @@ export const TicketStatusPage: React.FC = () => {
     let unsubQueueTickets: (() => void) | undefined;
     let unsubNotifs: (() => void) | undefined;
 
-    const unsubTicket = subscribeTicket(bizIdParam, ticketIdParam, async (tk) => {
-      setTicket(tk);
-      setLoadingTicket(false);
-      if (!tk) return;
+    const unsubTicket = subscribeTicket(
+      bizIdParam,
+      ticketIdParam,
+      async (tk) => {
+        setTicket(tk);
+        setLoadingTicket(false);
+        if (!tk) return;
 
-      const [biz, branches, queues] = await Promise.all([
-        getBusiness(bizIdParam),
-        listBranches(bizIdParam),
-        listQueues(bizIdParam),
-      ]);
-      const qObj = queues.find((q) => q.id === tk.queueId) || null;
-      const bObj = branches.find((b) => b.id === (qObj?.branchId || tk.branchId)) || null;
-      setBusiness(biz);
-      setQueue(qObj);
-      setBranch(bObj);
+        try {
+          const [biz, branches, queues] = await Promise.all([
+            getBusiness(bizIdParam),
+            listBranches(bizIdParam),
+            listQueues(bizIdParam),
+          ]);
+          const qObj = queues.find((q) => q.id === tk.queueId) || null;
+          const bObj = branches.find((b) => b.id === (qObj?.branchId || tk.branchId)) || null;
+          setBusiness(biz);
+          setQueue(qObj);
+          setBranch(bObj);
+        } catch (err) {
+          console.warn('Unable to load ticket business/branch metadata:', err);
+        }
 
-      if (!unsubQueueTickets && (profile?.role === 'admin' || tk.customerId === firebaseUser?.uid)) {
-        if (profile?.role === 'admin') {
+        if (!unsubQueueTickets && profile?.role === 'admin') {
           unsubQueueTickets = subscribeQueueTickets(bizIdParam, tk.queueId, setQueueTickets);
         }
+        if (!unsubNotifs && (profile?.role === 'admin' || tk.customerId === firebaseUser?.uid)) {
+          unsubNotifs = subscribeTicketNotifications(
+            bizIdParam,
+            tk.id,
+            setNotifications,
+            profile?.role === 'admin' ? undefined : firebaseUser?.uid
+          );
+        }
+      },
+      () => {
+        setTicket(null);
+        setLoadingTicket(false);
       }
-      if (!unsubNotifs && (profile?.role === 'admin' || tk.customerId === firebaseUser?.uid)) {
-        unsubNotifs = subscribeTicketNotifications(bizIdParam, tk.id, setNotifications);
-      }
-    });
+    );
 
     return () => {
       unsubTicket();
@@ -198,8 +213,13 @@ export const TicketStatusPage: React.FC = () => {
       danger: true,
     });
     if (!ok) return;
-    await cancelTicket(ticket.businessId, ticket, profile?.role === 'admin');
-    toast(t('ticketCancelled'), 'success');
+    try {
+      await cancelTicket(ticket.businessId, ticket, profile?.role === 'admin');
+      toast(t('ticketCancelled'), 'success');
+    } catch (err) {
+      console.error('Unable to cancel ticket:', err);
+      toast(t('unableToCancelTicket') || 'Unable to cancel ticket', 'error');
+    }
   };
 
   const hasRecord = Boolean(ticket || ticketCodeDoc);

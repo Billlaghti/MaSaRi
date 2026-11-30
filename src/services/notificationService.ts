@@ -60,9 +60,9 @@ export async function createOrDedupeNotification(params: {
     };
     if (params.customerId) payload.customerId = params.customerId;
     if (typeof params.position === 'number') payload.position = params.position;
-    if (params.window) payload.window = params.window;
-    if (params.queueName) payload.queueName = params.queueName;
-    if (params.ticketNumber) payload.ticketNumber = params.ticketNumber;
+    if (params.window) payload.window = params.window.trim().slice(0, 20);
+    if (params.queueName) payload.queueName = params.queueName.trim().slice(0, 100);
+    if (params.ticketNumber) payload.ticketNumber = params.ticketNumber.trim().slice(0, 12);
 
     await setDoc(ref, payload);
   } catch (error) {
@@ -73,38 +73,44 @@ export async function createOrDedupeNotification(params: {
 export function subscribeTicketNotifications(
   businessId: string,
   ticketId: string,
-  cb: (notifications: NotificationRecord[]) => void
+  cb: (notifications: NotificationRecord[]) => void,
+  customerId?: string,
+  onError?: (error: unknown) => void
 ): Unsubscribe {
   const path = `businesses/${businessId}/notifications`;
-  const q = query(
-    collection(db, 'businesses', businessId, 'notifications'),
-    where('ticketId', '==', ticketId)
-  );
+  const q = customerId
+    ? query(collection(db, 'businesses', businessId, 'notifications'), where('customerId', '==', customerId))
+    : query(collection(db, 'businesses', businessId, 'notifications'), where('ticketId', '==', ticketId));
   return onSnapshot(
     q,
     (snap) => {
       const rows = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) }))
+        .filter((n) => n.ticketId === ticketId)
         .sort((a, b) => b.timestamp - a.timestamp);
       cb(rows);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      console.warn(`Firestore notification listener warning at ${path}:`, error);
+      onError?.(error);
+    }
   );
 }
 
 export async function listTicketNotifications(
   businessId: string,
-  ticketId: string
+  ticketId: string,
+  customerId?: string
 ): Promise<NotificationRecord[]> {
   const path = `businesses/${businessId}/notifications`;
   try {
-    const q = query(
-      collection(db, 'businesses', businessId, 'notifications'),
-      where('ticketId', '==', ticketId)
-    );
+    const q = customerId
+      ? query(collection(db, 'businesses', businessId, 'notifications'), where('customerId', '==', customerId))
+      : query(collection(db, 'businesses', businessId, 'notifications'), where('ticketId', '==', ticketId));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) }))
+      .filter((n) => n.ticketId === ticketId)
       .sort((a, b) => b.timestamp - a.timestamp);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);

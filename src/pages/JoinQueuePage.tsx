@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -51,6 +51,7 @@ export const JoinQueuePage: React.FC = () => {
   const [createdQueue, setCreatedQueue] = useState<Queue | null>(null);
   const [createdPosition, setCreatedPosition] = useState<number>(1);
   const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
+  const joiningRef = useRef(false);
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -64,12 +65,16 @@ export const JoinQueuePage: React.FC = () => {
       setPublicDisplays({});
       return;
     }
-    Promise.all([listBranches(selectedBiz.id, true), listQueues(selectedBiz.id)]).then(
-      ([brs, qs]) => {
+    Promise.all([listBranches(selectedBiz.id, true), listQueues(selectedBiz.id)])
+      .then(([brs, qs]) => {
         setBranches(brs);
         setQueues(qs.filter((q) => q.enabled !== false));
-      }
-    );
+      })
+      .catch((err) => {
+        console.warn('Unable to load branches/queues:', err);
+        setBranches([]);
+        setQueues([]);
+      });
     return subscribeBusinessPublicDisplays(selectedBiz.id, setPublicDisplays);
   }, [selectedBiz]);
 
@@ -97,11 +102,29 @@ export const JoinQueuePage: React.FC = () => {
     openFoundTicket(found);
   };
 
+  const extractReadableError = (err: unknown, fallback: string): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.startsWith('{"error":')) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (parsed.error && !parsed.error.startsWith('{')) {
+          return parsed.error;
+        }
+      } catch {
+        // Ignore parse failure
+      }
+      return fallback;
+    }
+    return raw || fallback;
+  };
+
   const handleJoinQueue = async (queue: Queue) => {
     if (!selectedBiz || !firebaseUser) {
       navigate('/login');
       return;
     }
+    if (joiningRef.current || busyQueueId) return;
+    joiningRef.current = true;
     const waitingBefore = publicDisplays[queue.id]?.waitingCount ?? 0;
     setBusyQueueId(queue.id);
     try {
@@ -117,8 +140,10 @@ export const JoinQueuePage: React.FC = () => {
       setCreatedTicket(ticket);
       setCreatedQueue(queue);
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to join queue', 'error');
+      console.error('Online ticket booking failed:', err);
+      toast(extractReadableError(err, t('unableToJoinQueue') || 'Unable to join queue'), 'error');
     } finally {
+      joiningRef.current = false;
       setBusyQueueId(null);
     }
   };
@@ -131,10 +156,15 @@ export const JoinQueuePage: React.FC = () => {
       danger: true,
     });
     if (!ok) return;
-    await cancelTicket(createdTicket.businessId, createdTicket, false);
-    toast(t('ticketCancelled'), 'success');
-    setCreatedTicket(null);
-    setCreatedQueue(null);
+    try {
+      await cancelTicket(createdTicket.businessId, createdTicket, false);
+      toast(t('ticketCancelled'), 'success');
+      setCreatedTicket(null);
+      setCreatedQueue(null);
+    } catch (err) {
+      console.error('Unable to cancel ticket:', err);
+      toast(extractReadableError(err, t('unableToCancelTicket') || 'Unable to cancel ticket'), 'error');
+    }
   };
 
   const filteredBusinesses = businesses.filter((b) => {

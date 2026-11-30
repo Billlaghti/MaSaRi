@@ -126,7 +126,8 @@ export function subscribeCustomerBusinessTickets(
 export function subscribeTicket(
   businessId: string,
   ticketId: string,
-  cb: (ticket: Ticket | null) => void
+  cb: (ticket: Ticket | null) => void,
+  onError?: (error: unknown) => void
 ): Unsubscribe {
   const path = `businesses/${businessId}/tickets/${ticketId}`;
   return onSnapshot(
@@ -138,7 +139,14 @@ export function subscribeTicket(
       }
       cb({ id: snap.id, ...(snap.data() as Omit<Ticket, 'id'>) });
     },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
+    (error) => {
+      if (onError) {
+        console.warn(`Firestore ticket listener warning at ${path}:`, error);
+        onError(error);
+        return;
+      }
+      handleFirestoreError(error, OperationType.GET, path);
+    }
   );
 }
 
@@ -390,8 +398,9 @@ export async function createTicket(params: {
       if (params.customerId) {
         ticketPayload.customerId = params.customerId;
       }
-      if (params.customerName) {
-        ticketPayload.customerName = params.customerName.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
+      const cleanCustomerName = (params.customerName || '').trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
+      if (cleanCustomerName) {
+        ticketPayload.customerName = cleanCustomerName;
       }
 
       tx.update(queueRef, {
@@ -437,7 +446,7 @@ export async function createTicket(params: {
         status: 'waiting',
         source: params.source,
         customerId: params.customerId,
-        customerName: params.customerName,
+        customerName: cleanCustomerName || undefined,
         createdBy: currentUser.uid,
         priority: false,
         window: '',
@@ -446,8 +455,13 @@ export async function createTicket(params: {
     });
 
     if (!createdTicket) throw new Error('Ticket creation failed');
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 
-    // Calculate approximate or exact waiting position without violating customer list isolation
+  // Stage 2: Secondary post-booking sync (position estimate, notification, display refresh).
+  // The ticket is already committed in Firestore; never fail the booking if secondary sync errors.
+  try {
     let pos = 1;
     if (params.source === 'walkin') {
       const allSnap = await getDocs(
@@ -478,11 +492,11 @@ export async function createTicket(params: {
     if (params.source === 'walkin') {
       await syncPublicDisplay(params.businessId, params.queueId);
     }
-
-    return createdTicket;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+  } catch (secondaryError) {
+    console.warn('Secondary post-booking sync warning (ticket already created):', secondaryError);
   }
+
+  return createdTicket;
 }
 
 export async function callNextTicket(
@@ -658,7 +672,11 @@ export async function cancelTicket(
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 
+  try {
     await createOrDedupeNotification({
       businessId,
       ticketId: ticket.id,
@@ -671,8 +689,8 @@ export async function cancelTicket(
       await notifyQueuePositions(businessId, ticket.queueId);
       await syncPublicDisplay(businessId, ticket.queueId);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  } catch (secondaryError) {
+    console.warn('Secondary post-cancel sync warning (ticket already cancelled):', secondaryError);
   }
 }
 
