@@ -104,6 +104,25 @@ export function subscribeQueueTickets(
   );
 }
 
+export function subscribeCustomerBusinessTickets(
+  businessId: string,
+  customerId: string,
+  cb: (tickets: Ticket[]) => void
+): Unsubscribe {
+  const path = `businesses/${businessId}/tickets`;
+  const q = query(
+    collection(db, 'businesses', businessId, 'tickets'),
+    where('customerId', '==', customerId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
 export function subscribeTicket(
   businessId: string,
   ticketId: string,
@@ -196,8 +215,9 @@ export async function syncPublicDisplay(businessId: string, queueId: string): Pr
     const branch = branchSnap.exists() ? (branchSnap.data() as Branch) : null;
 
     const tickets = ticketsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) }));
+    const waitingTickets = sortWaitingTickets(tickets);
     const serving = sortActiveTickets(tickets)[0] || null;
-    const next = sortWaitingTickets(tickets)[0] || null;
+    const next = waitingTickets[0] || null;
 
     const snapshotPayload: Record<string, unknown> = {
       businessId,
@@ -211,6 +231,7 @@ export async function syncPublicDisplay(businessId: string, queueId: string): Pr
       servingNumber: serving ? serving.number : '',
       servingWindow: serving?.window || '',
       nextNumber: next ? next.number : '',
+      waitingCount: waitingTickets.length,
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'businesses', businessId, 'publicDisplay', queueId), snapshotPayload);
@@ -235,6 +256,24 @@ export function subscribePublicDisplay(
       cb(snap.data() as PublicDisplaySnapshot);
     },
     (error) => handleFirestoreError(error, OperationType.GET, path)
+  );
+}
+
+export function subscribeBusinessPublicDisplays(
+  businessId: string,
+  cb: (snapshots: Record<string, PublicDisplaySnapshot>) => void
+): Unsubscribe {
+  const path = `businesses/${businessId}/publicDisplay`;
+  return onSnapshot(
+    collection(db, 'businesses', businessId, 'publicDisplay'),
+    (snap) => {
+      const map: Record<string, PublicDisplaySnapshot> = {};
+      snap.docs.forEach((d) => {
+        map[d.id] = d.data() as PublicDisplaySnapshot;
+      });
+      cb(map);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
   );
 }
 
@@ -408,12 +447,23 @@ export async function createTicket(params: {
 
     if (!createdTicket) throw new Error('Ticket creation failed');
 
-    // Calculate waiting position for initial notification
-    const allSnap = await getDocs(
-      query(collection(db, 'businesses', params.businessId, 'tickets'), where('queueId', '==', params.queueId))
-    );
-    const allTickets = allSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) }));
-    const pos = positionInQueue(allTickets, ticketId) || 1;
+    // Calculate approximate or exact waiting position without violating customer list isolation
+    let pos = 1;
+    if (params.source === 'walkin') {
+      const allSnap = await getDocs(
+        query(collection(db, 'businesses', params.businessId, 'tickets'), where('queueId', '==', params.queueId))
+      );
+      const allTickets = allSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) }));
+      pos = positionInQueue(allTickets, ticketId) || 1;
+    } else {
+      const displaySnap = await getDoc(
+        doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
+      ).catch(() => null);
+      const waitingBefore = displaySnap?.exists()
+        ? Number((displaySnap.data() as PublicDisplaySnapshot).waitingCount || 0)
+        : 0;
+      pos = Math.max(1, waitingBefore + 1);
+    }
 
     await createOrDedupeNotification({
       businessId: params.businessId,
@@ -634,7 +684,8 @@ export async function moveTicketToQueue(
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   const oldQueueId = ticket.queueId;
   try {
-    await updateDoc(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
       queueId: newQueue.id,
       branchId: newQueue.branchId,
       status: 'waiting',
@@ -643,6 +694,12 @@ export async function moveTicketToQueue(
       window: '',
       updatedAt: serverTimestamp(),
     });
+    batch.update(doc(db, 'ticketCodes', ticket.number), {
+      status: 'waiting',
+      window: '',
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
     await Promise.all([
       syncPublicDisplay(businessId, oldQueueId),
       syncPublicDisplay(businessId, newQueue.id),

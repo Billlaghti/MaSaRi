@@ -7,6 +7,7 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "role": { "type": "string", "enum": ["admin", "customer"] },
+        "username": { "type": "string", "minLength": 3, "maxLength": 30, "pattern": "^[a-z0-9_.-]{3,30}$" },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "photoURL": { "type": "string", "maxLength": 500 },
         "businessId": { "type": "string", "maxLength": 128 },
@@ -14,6 +15,18 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "role", "fullName", "createdAt", "updatedAt"]
+    },
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Unique lowercase username to email/UID login lookup record.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 30, "pattern": "^[a-z0-9_.-]{3,30}$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "email", "uid", "createdAt"]
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
@@ -199,6 +212,7 @@
         "servingNumber": { "type": "string", "maxLength": 12 },
         "servingWindow": { "type": "string", "maxLength": 20 },
         "nextNumber": { "type": "string", "maxLength": 12 },
+        "waitingCount": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessId", "queueId", "queueName", "status", "enabled", "updatedAt"]
@@ -229,6 +243,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "User role and non-PII account metadata."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameLookup" },
+      "description": "Unique lowercase username lookup index for username/password login."
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },

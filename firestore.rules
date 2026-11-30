@@ -27,12 +27,23 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdminClaim() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string
+        && username.size() >= 3
+        && username.size() <= 30
+        && username.matches('^[a-z0-9_.-]{3,30}$');
     }
 
     function isValidCompanyCode(code) {
@@ -44,13 +55,13 @@ service cloud.firestore {
     }
 
     function isBusinessOwner(businessId) {
-      return isVerifiedUser()
+      return isSignedIn()
         && exists(/databases/$(database)/documents/businesses/$(businessId))
         && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
     }
 
     function isBusinessStaff(businessId) {
-      return isVerifiedUser()
+      return isSignedIn()
         && (
           isBusinessOwner(businessId)
           || exists(/databases/$(database)/documents/businesses/$(businessId)/members/$(request.auth.uid))
@@ -62,15 +73,27 @@ service cloud.firestore {
     // =========================================================================
     function isValidUser(data, userId) {
       return data.keys().hasAll(['uid', 'role', 'fullName', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'role', 'fullName', 'photoURL', 'businessId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'username', 'fullName', 'photoURL', 'businessId', 'createdAt', 'updatedAt'])
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.role in ['admin', 'customer']
+        && (!('username' in data) || isValidUsername(data.username))
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
         && (!('businessId' in data) || (data.businessId is string && data.businessId.size() <= 128))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameLookup(data, username) {
+      return data.keys().hasAll(['username', 'email', 'uid', 'createdAt'])
+        && data.keys().hasOnly(['username', 'email', 'uid', 'createdAt'])
+        && data.username == username
+        && isValidUsername(data.username)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.createdAt is timestamp;
     }
 
     function isValidUserPrivate(data) {
@@ -245,7 +268,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'businessId', 'queueId', 'branchName', 'branchNameAr', 'queueName',
           'queueNameAr', 'status', 'enabled', 'servingNumber', 'servingWindow',
-          'nextNumber', 'updatedAt'
+          'nextNumber', 'waitingCount', 'updatedAt'
         ])
         && data.businessId == businessId
         && data.queueId == queueId
@@ -258,6 +281,7 @@ service cloud.firestore {
         && (!('servingNumber' in data) || (data.servingNumber is string && data.servingNumber.size() <= 12))
         && (!('servingWindow' in data) || (data.servingWindow is string && data.servingWindow.size() <= 20))
         && (!('nextNumber' in data) || (data.nextNumber is string && data.nextNumber.size() <= 12))
+        && (!('waitingCount' in data) || (data.waitingCount is number && data.waitingCount >= 0))
         && data.updatedAt is timestamp;
     }
 
@@ -285,13 +309,28 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Users (Owner-Only PII + Role Immutability)
+    // Username Lookup Registry (Single-Doc Lookup Only; List Explicitly Disabled)
+    // =========================================================================
+    match /usernames/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidUsername(username)
+        && isValidUsernameLookup(incoming(), username)
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Users (Owner-Only PII + Strict Role Immutability & Custom Claim Admin Guard)
     // =========================================================================
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
       allow list: if false;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isOwner(userId)
         && isValidId(userId)
         && isValidUser(incoming(), userId)
@@ -301,6 +340,7 @@ service cloud.firestore {
           (incoming().role == 'customer' && (!('businessId' in incoming()) || incoming().businessId == ''))
           || (
             incoming().role == 'admin'
+            && isAdminClaim()
             && 'businessId' in incoming()
             && isValidId(incoming().businessId)
             && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))
@@ -308,12 +348,13 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isOwner(userId)
         && isValidId(userId)
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().role == existing().role
+        && incoming().get('username', '') == existing().get('username', '')
         && incoming().get('businessId', '') == existing().get('businessId', '')
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -324,11 +365,12 @@ service cloud.firestore {
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
         allow list: if false;
-        allow create, update: if isVerifiedUser()
+        allow create, update: if isSignedIn()
           && isOwner(userId)
           && isValidId(userId)
           && docId == 'info'
           && isValidUserPrivate(incoming())
+          && incoming().emailVerified == (request.auth.token.email_verified == true)
           && incoming().updatedAt == request.time;
         allow delete: if false;
       }
@@ -336,7 +378,7 @@ service cloud.firestore {
       match /fcmTokens/{tokenId} {
         allow get: if isValidId(userId) && isValidId(tokenId) && isOwner(userId);
         allow list: if isValidId(userId) && isOwner(userId);
-        allow create, update: if isVerifiedUser()
+        allow create, update: if isSignedIn()
           && isOwner(userId)
           && isValidId(userId)
           && isValidId(tokenId)
@@ -348,7 +390,7 @@ service cloud.firestore {
       match /ticketRefs/{ticketId} {
         allow get: if isValidId(userId) && isValidId(ticketId) && isOwner(userId);
         allow list: if isValidId(userId) && isOwner(userId);
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isOwner(userId)
           && isValidId(userId)
           && isValidId(ticketId)
@@ -361,13 +403,14 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Global Company Username Registry
+    // Global Company Username Registry (Verification-Gated Sensitive Identity)
     // =========================================================================
     match /companyUsernames/{code} {
       allow get: if isValidCompanyCode(code);
       allow list: if false;
 
       allow create: if isVerifiedUser()
+        && isAdminClaim()
         && isValidCompanyCode(code)
         && isValidCompanyUsername(incoming(), code)
         && incoming().createdAt == request.time
@@ -377,6 +420,7 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isVerifiedUser()
+        && isAdminClaim()
         && isValidCompanyCode(code)
         && existing().ownerUid == request.auth.uid;
     }
@@ -389,6 +433,7 @@ service cloud.firestore {
       allow list: if isSignedIn();
 
       allow create: if isVerifiedUser()
+        && isAdminClaim()
         && isValidId(businessId)
         && isValidBusiness(incoming())
         && incoming().ownerUid == request.auth.uid
@@ -398,7 +443,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.businessId == businessId
         && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.ownerUid == request.auth.uid;
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(businessId)
         && isBusinessOwner(businessId)
         && isValidBusiness(incoming())
@@ -409,7 +454,9 @@ service cloud.firestore {
         && (
           incoming().companyUsername == existing().companyUsername
           || (
-            existsAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername))
+            isVerifiedUser()
+            && isAdminClaim()
+            && existsAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername))
             && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.businessId == businessId
             && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.ownerUid == request.auth.uid
           )
@@ -422,7 +469,7 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // Staff Membership Subcollection
+      // Staff Membership Subcollection (Verification-Gated Privilege Grants)
       match /members/{memberId} {
         allow get: if isValidId(businessId) && isValidId(memberId) && isBusinessStaff(businessId);
         allow list: if isValidId(businessId) && isBusinessStaff(businessId);
@@ -446,7 +493,7 @@ service cloud.firestore {
         allow get: if isValidId(businessId) && isValidId(branchId) && isSignedIn();
         allow list: if isValidId(businessId) && isSignedIn();
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(businessId)
           && isValidId(branchId)
           && isBusinessStaff(businessId)
@@ -454,7 +501,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(businessId)
           && isValidId(branchId)
           && isBusinessStaff(businessId)
@@ -464,7 +511,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameAr', 'city', 'address', 'active', 'updatedAt']);
 
-        allow delete: if isVerifiedUser()
+        allow delete: if isSignedIn()
           && isValidId(businessId)
           && isValidId(branchId)
           && isBusinessStaff(businessId);
@@ -475,7 +522,7 @@ service cloud.firestore {
         allow get: if isValidId(businessId) && isValidId(queueId) && isSignedIn();
         allow list: if isValidId(businessId) && isSignedIn();
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(businessId)
           && isValidId(queueId)
           && isBusinessStaff(businessId)
@@ -484,7 +531,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(businessId)
           && isValidId(queueId)
           && isValidQueue(incoming(), businessId)
@@ -507,7 +554,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser()
+        allow delete: if isSignedIn()
           && isValidId(businessId)
           && isValidId(queueId)
           && isBusinessStaff(businessId);
@@ -530,7 +577,7 @@ service cloud.firestore {
             || resource.data.customerId == request.auth.uid
           );
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(businessId)
           && isValidId(ticketId)
           && isValidTicket(incoming(), businessId)
@@ -555,7 +602,7 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(businessId)
           && isValidId(ticketId)
           && isValidTicket(incoming(), businessId)
@@ -610,7 +657,7 @@ service cloud.firestore {
             || resource.data.customerId == request.auth.uid
           );
 
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(businessId)
           && isValidId(notificationId)
           && isValidNotification(incoming(), businessId)
@@ -626,7 +673,7 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isVerifiedUser()
+        allow update: if isSignedIn()
           && isValidId(businessId)
           && isValidId(notificationId)
           && isValidNotification(incoming(), businessId)
@@ -651,17 +698,17 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Public Display Snapshot (Zero PII — safe for TV display screens)
+      // Public Display Snapshot (Zero PII — safe for TV display screens & queue counts)
       match /publicDisplay/{queueId} {
         allow get: if isValidId(businessId) && isValidId(queueId);
-        allow list: if false;
-        allow create, update: if isVerifiedUser()
+        allow list: if isValidId(businessId) && isSignedIn();
+        allow create, update: if isSignedIn()
           && isValidId(businessId)
           && isValidId(queueId)
           && isBusinessStaff(businessId)
           && isValidPublicDisplay(incoming(), businessId, queueId)
           && incoming().updatedAt == request.time;
-        allow delete: if isVerifiedUser()
+        allow delete: if isSignedIn()
           && isValidId(businessId)
           && isValidId(queueId)
           && isBusinessStaff(businessId);
@@ -675,14 +722,14 @@ service cloud.firestore {
       allow get: if isValidTicketCode(code);
       allow list: if false;
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidTicketCode(code)
         && isValidTicketCodeIndex(incoming(), code)
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId))
         && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.createdBy == request.auth.uid;
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidTicketCode(code)
         && isValidTicketCodeIndex(incoming(), code)
         && incoming().code == existing().code

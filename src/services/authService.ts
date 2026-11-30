@@ -1,5 +1,16 @@
-import { signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
-import { doc, getDoc, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  createUserWithEmailAndPassword,
+  deleteUser,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import { doc, getDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase/config';
 import {
   SCHEMA_LIMITS,
@@ -14,6 +25,154 @@ import {
   normalizeCompanyUsername,
 } from './businessService';
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function normalizeUsername(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]/g, '')
+    .slice(0, SCHEMA_LIMITS.MAX_USERNAME_LEN);
+}
+
+export function isValidUsernameFormat(value: string): boolean {
+  return SCHEMA_LIMITS.USERNAME_PATTERN.test(normalizeUsername(value));
+}
+
+export function isValidEmailFormat(value: string): boolean {
+  const clean = (value || '').trim();
+  return clean.length >= 3 && clean.length <= SCHEMA_LIMITS.MAX_EMAIL_LEN && EMAIL_PATTERN.test(clean);
+}
+
+export function validateRegistrationInput(input: {
+  username: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+}): string | null {
+  const cleanUsername = normalizeUsername(input.username);
+  if (!isValidUsernameFormat(cleanUsername)) {
+    return 'invalidUsernameFormat';
+  }
+  if (!isValidEmailFormat(input.email)) {
+    return 'authInvalidEmail';
+  }
+  if (!input.password || input.password.length < 6) {
+    return 'authWeakPassword';
+  }
+  if (input.password !== input.confirmPassword) {
+    return 'passwordMismatch';
+  }
+  return null;
+}
+
+export function mapFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const key = code || msg;
+
+  switch (key) {
+    case 'invalidUsernameFormat':
+      return 'invalidUsernameFormat';
+    case 'usernameTaken':
+      return 'usernameTaken';
+    case 'passwordMismatch':
+      return 'passwordMismatch';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+    case 'auth/invalid-login-credentials':
+      return 'authInvalidCredentials';
+    case 'auth/invalid-email':
+      return 'authInvalidEmail';
+    case 'auth/email-already-in-use':
+      return 'authEmailAlreadyInUse';
+    case 'auth/weak-password':
+      return 'authWeakPassword';
+    case 'auth/too-many-requests':
+      return 'authTooManyRequests';
+    case 'auth/network-request-failed':
+      return 'authNetworkError';
+    case 'auth/user-disabled':
+      return 'authUserDisabled';
+    case 'auth/operation-not-allowed':
+      return 'authEmailPasswordDisabled';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'authPopupCancelled';
+    case 'auth/popup-blocked':
+      return 'authPopupBlocked';
+    case 'auth/account-exists-with-different-credential':
+      return 'authAccountConflict';
+    case 'auth/requires-recent-login':
+      return 'authRecentLoginRequired';
+    default:
+      if (msg.includes('invalid-credential') || msg.includes('user-not-found')) {
+        return 'authInvalidCredentials';
+      }
+      if (msg.includes('network-request-failed')) {
+        return 'authNetworkError';
+      }
+      return 'authGenericError';
+  }
+}
+
+export async function isUsernameAvailable(usernameInput: string): Promise<boolean> {
+  const username = normalizeUsername(usernameInput);
+  if (!isValidUsernameFormat(username)) return false;
+  const path = `usernames/${username}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', username));
+    return !snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function resolveLoginEmail(identifier: string): Promise<string> {
+  const raw = (identifier || '').trim();
+  if (!raw) {
+    throw Object.assign(new Error('Missing credentials'), { code: 'auth/invalid-credential' });
+  }
+  if (raw.includes('@')) {
+    const cleanEmail = raw.toLowerCase();
+    if (!isValidEmailFormat(cleanEmail)) {
+      throw Object.assign(new Error('Invalid email'), { code: 'auth/invalid-email' });
+    }
+    return cleanEmail;
+  }
+
+  const username = normalizeUsername(raw);
+  if (!isValidUsernameFormat(username)) {
+    throw Object.assign(new Error('Invalid credentials'), { code: 'auth/invalid-credential' });
+  }
+
+  const snap = await getDoc(doc(db, 'usernames', username));
+  if (!snap.exists()) {
+    throw Object.assign(new Error('Invalid credentials'), { code: 'auth/user-not-found' });
+  }
+  const email = String(snap.data()?.email || '').trim().toLowerCase();
+  if (!email) {
+    throw Object.assign(new Error('Invalid credentials'), { code: 'auth/user-not-found' });
+  }
+  return email;
+}
+
+export async function signInWithCredentials(
+  identifier: string,
+  password: string
+): Promise<FirebaseUser> {
+  if (!identifier.trim() || !password) {
+    throw Object.assign(new Error('Missing credentials'), { code: 'auth/invalid-credential' });
+  }
+  const email = await resolveLoginEmail(identifier);
+  const result = await signInWithEmailAndPassword(auth, email, password);
+  return result.user;
+}
+
 export async function signInWithGooglePopup(): Promise<FirebaseUser> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
@@ -21,6 +180,116 @@ export async function signInWithGooglePopup(): Promise<FirebaseUser> {
 
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
+}
+
+/**
+ * Registers a standard Customer account via Firebase Email & Password.
+ * Normal login and registration do NOT force email verification.
+ * Public registration strictly enforces `role: 'customer'` and rejects admin escalation.
+ */
+export async function registerWithEmailPassword(input: {
+  username: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  fullName?: string;
+  phone?: string;
+}): Promise<{ user: FirebaseUser; profile: UserProfile }> {
+  const validationError = validateRegistrationInput(input);
+  if (validationError) {
+    throw Object.assign(new Error(validationError), { code: validationError });
+  }
+
+  const cleanUsername = normalizeUsername(input.username);
+  const cleanEmail = input.email.trim().toLowerCase().slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN);
+  const cleanFullName = (input.fullName || cleanUsername)
+    .trim()
+    .slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
+  const cleanPhone = (input.phone || '').trim().slice(0, SCHEMA_LIMITS.MAX_PHONE_LEN);
+
+  const available = await isUsernameAvailable(cleanUsername);
+  if (!available) {
+    throw Object.assign(new Error('usernameTaken'), { code: 'usernameTaken' });
+  }
+
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+  const firebaseUser = cred.user;
+
+  try {
+    await updateProfile(firebaseUser, { displayName: cleanFullName }).catch(() => undefined);
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'usernames', cleanUsername), {
+      username: cleanUsername,
+      email: cleanEmail,
+      uid: firebaseUser.uid,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'users', firebaseUser.uid), {
+      uid: firebaseUser.uid,
+      role: 'customer',
+      username: cleanUsername,
+      fullName: cleanFullName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'users', firebaseUser.uid, 'private', 'info'), {
+      email: cleanEmail,
+      phone: cleanPhone,
+      emailVerified: Boolean(firebaseUser.emailVerified),
+      notificationsEnabled: true,
+      soundEnabled: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    return {
+      user: firebaseUser,
+      profile: {
+        uid: firebaseUser.uid,
+        role: 'customer',
+        username: cleanUsername,
+        fullName: cleanFullName,
+      },
+    };
+  } catch (err) {
+    // Roll back Auth user if Firestore persistence fails so duplicate/orphaned auth entries do not remain
+    await deleteUser(firebaseUser).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function sendVerificationEmailToCurrentUser(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Authentication required');
+  await sendEmailVerification(user);
+}
+
+export async function reloadVerificationStatus(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  await reload(user);
+  const refreshed = auth.currentUser;
+  if (!refreshed) return false;
+  if (refreshed.emailVerified) {
+    await refreshed.getIdToken(true).catch(() => undefined);
+    await updateDoc(doc(db, 'users', refreshed.uid, 'private', 'info'), {
+      emailVerified: true,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
+  return Boolean(refreshed.emailVerified);
+}
+
+export async function requestPasswordReset(emailInput: string): Promise<void> {
+  const cleanEmail = (emailInput || '').trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    throw Object.assign(new Error('Invalid email'), { code: 'auth/invalid-email' });
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 export async function fetchUserProfile(userId: string): Promise<UserProfile | null> {
@@ -77,12 +346,12 @@ export async function updateCustomerContact(
 }
 
 /**
- * Registers a first-time Google user as a Customer atomically.
+ * Completes onboarding for a first-time Google user strictly as a Customer atomically.
  * Checks if profile already exists to prevent duplicate profile creation.
  */
 export async function completeCustomerRegistration(
   firebaseUser: FirebaseUser,
-  input: { fullName: string; phone?: string }
+  input: { fullName: string; username?: string; phone?: string }
 ): Promise<UserProfile> {
   const existing = await fetchUserProfile(firebaseUser.uid);
   if (existing) return existing;
@@ -91,6 +360,19 @@ export async function completeCustomerRegistration(
     .trim()
     .slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
   const phone = (input.phone || '').trim().slice(0, SCHEMA_LIMITS.MAX_PHONE_LEN);
+  const cleanEmail = (firebaseUser.email || '').trim().toLowerCase().slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN);
+
+  let cleanUsername = '';
+  if (input.username && input.username.trim()) {
+    cleanUsername = normalizeUsername(input.username);
+    if (!isValidUsernameFormat(cleanUsername)) {
+      throw Object.assign(new Error('invalidUsernameFormat'), { code: 'invalidUsernameFormat' });
+    }
+    const available = await isUsernameAvailable(cleanUsername);
+    if (!available) {
+      throw Object.assign(new Error('usernameTaken'), { code: 'usernameTaken' });
+    }
+  }
 
   const userProfile: Record<string, unknown> = {
     uid: firebaseUser.uid,
@@ -99,12 +381,15 @@ export async function completeCustomerRegistration(
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (cleanUsername) {
+    userProfile.username = cleanUsername;
+  }
   if (firebaseUser.photoURL) {
     userProfile.photoURL = firebaseUser.photoURL.slice(0, 500);
   }
 
   const privateInfo: Record<string, unknown> = {
-    email: (firebaseUser.email || '').slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN),
+    email: cleanEmail,
     phone,
     emailVerified: Boolean(firebaseUser.emailVerified),
     notificationsEnabled: true,
@@ -114,12 +399,21 @@ export async function completeCustomerRegistration(
 
   try {
     const batch = writeBatch(db);
+    if (cleanUsername && cleanEmail) {
+      batch.set(doc(db, 'usernames', cleanUsername), {
+        username: cleanUsername,
+        email: cleanEmail,
+        uid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
     batch.set(doc(db, 'users', firebaseUser.uid), userProfile);
     batch.set(doc(db, 'users', firebaseUser.uid, 'private', 'info'), privateInfo);
     await batch.commit();
     return {
       uid: firebaseUser.uid,
       role: 'customer',
+      username: cleanUsername || undefined,
       fullName,
       photoURL: firebaseUser.photoURL || undefined,
     };
@@ -129,10 +423,9 @@ export async function completeCustomerRegistration(
 }
 
 /**
- * Registers a first-time Google user as a Business Owner atomically:
- * creates /companyUsernames/{code}, /businesses/{bizId}, /businesses/{bizId}/members/{uid},
- * /users/{uid}, and /users/{uid}/private/info in a single atomic batch.
- * Also seeds an initial default branch and open queue so the new business works immediately.
+ * Provisioning a Business Owner account requires server-assigned Firebase Admin Custom Claims
+ * (`role: 'admin'`) and verified email (enforced by Firestore Security Rules).
+ * Standard public registration uses Customer accounts only.
  */
 export async function completeBusinessRegistration(
   firebaseUser: FirebaseUser,
@@ -145,6 +438,11 @@ export async function completeBusinessRegistration(
 ): Promise<{ profile: UserProfile } | { error: string }> {
   const existing = await fetchUserProfile(firebaseUser.uid);
   if (existing) return { profile: existing };
+
+  const tokenResult = await firebaseUser.getIdTokenResult();
+  if (tokenResult.claims.role !== 'admin' || !firebaseUser.emailVerified) {
+    return { error: 'adminClaimRequired' };
+  }
 
   const fullName = (input.fullName || firebaseUser.displayName || 'Business Owner')
     .trim()

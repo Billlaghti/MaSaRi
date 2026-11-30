@@ -6,6 +6,7 @@ import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../components/ui/ToastProvider';
 import { useDialog } from '../components/ui/DialogProvider';
 import { NotificationsDrawer } from '../components/common/NotificationsDrawer';
+import { EmailVerificationBanner } from '../components/common/EmailVerificationBanner';
 import { updateCustomerContact } from '../services/authService';
 import { getBusiness, listBranches, listQueues } from '../services/businessService';
 import { registerWebPushToken } from '../services/messagingService';
@@ -13,9 +14,9 @@ import { listCustomerNotifications } from '../services/notificationService';
 import {
   cancelTicket,
   getTicket,
-  positionInQueue,
   subscribeCustomerTicketRefs,
-  subscribeQueueTickets,
+  subscribePublicDisplay,
+  subscribeTicket,
 } from '../services/queueService';
 import { estimateWaitMinutes, formatDateTime } from '../utils/format';
 import type { NotificationRecord, Ticket, UserTicketRef } from '../types/models';
@@ -29,7 +30,7 @@ interface DetailedTicket {
 }
 
 export const CustomerDashboardPage: React.FC = () => {
-  const { firebaseUser, profile, privateInfo, refreshProfile, signOut } = useAuth();
+  const { firebaseUser, profile, privateInfo, emailVerified, refreshProfile, signOut } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -130,25 +131,46 @@ export const CustomerDashboardPage: React.FC = () => {
     ['waiting', 'called', 'serving'].includes(d.ticket.status)
   );
   const lastTicket = detailed[0];
+  const currentActiveId = currentActive?.ticket.id || '';
+  const currentActiveBizId = currentActive?.ticket.businessId || '';
+  const currentActiveQueueId = currentActive?.ticket.queueId || '';
+  const currentActiveStatus = currentActive?.ticket.status || '';
 
   useEffect(() => {
-    if (!currentActive) {
+    if (!currentActiveId || !currentActiveBizId || !currentActiveQueueId) {
       setActivePosition(0);
       return;
     }
-    return subscribeQueueTickets(
-      currentActive.ticket.businessId,
-      currentActive.ticket.queueId,
-      (queueTickets) => {
-        const updatedSelf = queueTickets.find((tk) => tk.id === currentActive.ticket.id);
-        if (updatedSelf && updatedSelf.status !== currentActive.ticket.status) {
-          loadTicketDetails(ticketRefs);
-          loadNotifications();
+    const unsubTicket = subscribeTicket(currentActiveBizId, currentActiveId, (updatedSelf) => {
+      if (updatedSelf && updatedSelf.status !== currentActiveStatus) {
+        loadTicketDetails(ticketRefs);
+        loadNotifications();
+      }
+    });
+    const unsubDisplay = subscribePublicDisplay(
+      currentActiveBizId,
+      currentActiveQueueId,
+      (snapshot) => {
+        if (currentActiveStatus === 'waiting') {
+          setActivePosition(Math.max(1, snapshot?.waitingCount || 1));
+        } else {
+          setActivePosition(0);
         }
-        setActivePosition(positionInQueue(queueTickets, currentActive.ticket.id));
       }
     );
-  }, [currentActive, ticketRefs, loadTicketDetails, loadNotifications]);
+    return () => {
+      unsubTicket();
+      unsubDisplay();
+    };
+  }, [
+    currentActiveId,
+    currentActiveBizId,
+    currentActiveQueueId,
+    currentActiveStatus,
+    ticketRefs,
+    loadTicketDetails,
+    loadNotifications,
+  ]);
 
   const handleEditPhone = async () => {
     if (!firebaseUser) return;
@@ -189,7 +211,7 @@ export const CustomerDashboardPage: React.FC = () => {
 
   const handleLogout = async () => {
     await signOut();
-    navigate('/landing', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -230,8 +252,18 @@ export const CustomerDashboardPage: React.FC = () => {
         </div>
       </div>
 
+      <div style={{ marginTop: 16 }}>
+        <EmailVerificationBanner />
+      </div>
+
       <div className="section-title">{t('profile')}</div>
       <div className="card settings-group">
+        {profile?.username && (
+          <div className="option-row">
+            <span>{t('username')}</span>
+            <span>@{profile.username}</span>
+          </div>
+        )}
         <div className="option-row">
           <span>{t('fullName')}</span>
           <span>{profile?.fullName || firebaseUser?.displayName || ''}</span>
@@ -242,9 +274,9 @@ export const CustomerDashboardPage: React.FC = () => {
         </div>
         <div className="option-row">
           <span>{t('emailVerification')}</span>
-          <span className={`badge ${firebaseUser?.emailVerified ? 'badge--open' : 'badge--waiting'}`}>
+          <span className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}>
             <span className="badge__dot" />
-            {firebaseUser?.emailVerified ? t('verified') : t('notVerified')}
+            {emailVerified ? t('verified') : t('unverified')}
           </span>
         </div>
         <div className="option-row">

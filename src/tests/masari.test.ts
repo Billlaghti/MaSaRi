@@ -19,6 +19,13 @@ import {
   deterministicNotificationId,
 } from '../services/notificationService';
 import { estimateWaitMinutes } from '../utils/format';
+import {
+  isValidEmailFormat,
+  isValidUsernameFormat,
+  mapFirebaseAuthError,
+  normalizeUsername,
+  validateRegistrationInput,
+} from '../services/authService';
 import type { NotificationRecord, Ticket } from '../types/models';
 
 describe('MaSaRi QR payload helpers', () => {
@@ -45,6 +52,67 @@ describe('Company Username normalization & format validation', () => {
     expect(isValidCompanyUsernameFormat('A1B')).toBe(true);
     expect(isValidCompanyUsernameFormat('')).toBe(false);
     expect(isValidCompanyUsernameFormat('---')).toBe(false);
+  });
+});
+
+describe('Authentication helpers & error mapping', () => {
+  it('normalizes and validates account usernames', () => {
+    expect(normalizeUsername('  Admin.User! ')).toBe('admin.user');
+    expect(isValidUsernameFormat('admin')).toBe(true);
+    expect(isValidUsernameFormat('customer')).toBe(true);
+    expect(isValidUsernameFormat('ab')).toBe(false);
+    expect(isValidUsernameFormat('invalid user!')).toBe(true); // stripped to invaliduser
+    expect(isValidUsernameFormat('!!')).toBe(false);
+  });
+
+  it('validates email format and registration inputs safely', () => {
+    expect(isValidEmailFormat('customer@masari.app')).toBe(true);
+    expect(isValidEmailFormat('not-an-email')).toBe(false);
+
+    expect(
+      validateRegistrationInput({
+        username: 'john_doe',
+        email: 'john@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+      })
+    ).toBeNull();
+
+    expect(
+      validateRegistrationInput({
+        username: 'a',
+        email: 'john@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+      })
+    ).toBe('invalidUsernameFormat');
+
+    expect(
+      validateRegistrationInput({
+        username: 'john_doe',
+        email: 'john@example.com',
+        password: '123',
+        confirmPassword: '123',
+      })
+    ).toBe('authWeakPassword');
+
+    expect(
+      validateRegistrationInput({
+        username: 'john_doe',
+        email: 'john@example.com',
+        password: 'password123',
+        confirmPassword: 'password456',
+      })
+    ).toBe('passwordMismatch');
+  });
+
+  it('maps Firebase Authentication and OAuth error codes to clean localization keys', () => {
+    expect(mapFirebaseAuthError({ code: 'auth/invalid-credential' })).toBe('authInvalidCredentials');
+    expect(mapFirebaseAuthError({ code: 'auth/user-not-found' })).toBe('authInvalidCredentials');
+    expect(mapFirebaseAuthError({ code: 'auth/email-already-in-use' })).toBe('authEmailAlreadyInUse');
+    expect(mapFirebaseAuthError({ code: 'auth/popup-closed-by-user' })).toBe('authPopupCancelled');
+    expect(mapFirebaseAuthError({ code: 'auth/network-request-failed' })).toBe('authNetworkError');
+    expect(mapFirebaseAuthError(new Error('usernameTaken'))).toBe('usernameTaken');
   });
 });
 

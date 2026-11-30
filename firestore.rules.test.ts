@@ -15,16 +15,21 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).not.toMatch(/allow\s+(read|write)\s*:\s*if\s+true\b/);
   });
 
-  it('prevents user enumeration and role escalation on /users/{userId}', () => {
+  it('prevents user enumeration, self-assigned admin roles, and role escalation on /users/{userId}', () => {
     expect(rulesContent).toContain('match /users/{userId}');
     expect(rulesContent).toContain('allow list: if false;');
+    expect(rulesContent).toContain('isAdminClaim()');
+    expect(rulesContent).toContain('request.auth.token.role == \'admin\'');
     expect(rulesContent).toContain('incoming().role == existing().role');
     expect(rulesContent).toContain("incoming().get('businessId', '') == existing().get('businessId', '')");
   });
 
-  it('isolates PII to /users/{userId}/private/info and protects /ticketCodes from listing', () => {
+  it('isolates PII to /users/{userId}/private/info, prevents emailVerified spoofing, and blocks /usernames & /ticketCodes listing', () => {
     expect(rulesContent).toContain('match /private/{docId}');
     expect(rulesContent).toContain("docId == 'info'");
+    expect(rulesContent).toContain('incoming().emailVerified == (request.auth.token.email_verified == true)');
+    expect(rulesContent).toContain('match /usernames/{username}');
+    expect(rulesContent).toContain('allow get: if isValidUsername(username);');
     expect(rulesContent).toContain('match /ticketCodes/{code}');
     expect(rulesContent).toContain('allow get: if isValidTicketCode(code);');
   });
@@ -40,7 +45,9 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).toContain("affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt'])");
   });
 
-  it('enforces email verification for authenticated writes', () => {
+  it('enforces email verification on sensitive identity & privilege-grant operations while keeping basic queue flow unblocked', () => {
     expect(rulesContent).toContain('request.auth.token.email_verified == true');
+    expect(rulesContent).toContain('match /companyUsernames/{code}');
+    expect(rulesContent).toContain('match /members/{memberId}');
   });
 });

@@ -20,8 +20,11 @@ export type NotificationType =
 /** Validation constants synchronized with firebase-blueprint.json */
 export const SCHEMA_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
+  USERNAME_PATTERN: /^[a-z0-9_.-]{3,30}$/,
   COMPANY_CODE_PATTERN: /^[A-Z0-9]{1,3}$/,
   TICKET_CODE_PATTERN: /^[a-zA-Z0-9_-]+$/,
+  MIN_USERNAME_LEN: 3,
+  MAX_USERNAME_LEN: 30,
   MAX_ID_LEN: 128,
   MAX_NAME_LEN: 100,
   MAX_CITY_LEN: 80,
@@ -41,11 +44,19 @@ export const SCHEMA_LIMITS = {
 export interface UserProfile {
   uid: string;
   role: UserRole;
+  username?: string;
   fullName: string;
   photoURL?: string;
   businessId?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface UsernameLookup {
+  username: string;
+  email: string;
+  uid: string;
+  createdAt?: Timestamp;
 }
 
 export interface UserPrivateInfo {
@@ -170,6 +181,7 @@ export interface PublicDisplaySnapshot {
   servingNumber?: string;
   servingWindow?: string;
   nextNumber?: string;
+  waitingCount?: number;
   updatedAt?: Timestamp;
 }
 

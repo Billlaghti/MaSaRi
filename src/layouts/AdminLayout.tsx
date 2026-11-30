@@ -28,7 +28,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ activeKey, children })
 
   const handleLogout = async () => {
     await signOut();
-    navigate('/landing', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   const displaySubtitle =

@@ -4,9 +4,10 @@ import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../components/ui/ToastProvider';
+import { isValidEmailFormat, mapFirebaseAuthError } from '../services/authService';
 
-const GoogleMark: React.FC = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+const GoogleMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
     <path
       fill="#4285F4"
       d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
@@ -27,12 +28,33 @@ const GoogleMark: React.FC = () => (
 );
 
 export const LoginPage: React.FC = () => {
-  const { firebaseUser, profile, loading, needsOnboarding, signInWithGoogle } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    loading,
+    needsOnboarding,
+    signInWithCredentials,
+    signInWithGoogle,
+    sendPasswordReset,
+  } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
   const navigate = useNavigate();
+
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+
+  const [resetMode, setResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetStatus, setResetStatus] = useState<{ type: 'error' | 'success'; text: string } | null>(
+    null
+  );
+  const [resetSubmitting, setResetSubmitting] = useState(false);
 
   useEffect(() => {
     if (loading) return;
@@ -43,21 +65,82 @@ export const LoginPage: React.FC = () => {
     }
   }, [firebaseUser, profile, loading, needsOnboarding, navigate]);
 
-  const handleGoogleSignIn = async () => {
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    if (!identifier.trim() || !password) {
+      setErrorMsg(t('missingFields'));
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const res = await signInWithGoogle();
+      const res = await signInWithCredentials(identifier, password);
       if (res.profile) {
-        navigate(res.profile.role === 'admin' ? '/dashboard' : '/customer-dashboard', { replace: true });
+        navigate(res.profile.role === 'admin' ? '/dashboard' : '/customer-dashboard', {
+          replace: true,
+        });
       } else {
         navigate('/register', { replace: true });
       }
-    } catch {
-      toast(t('googleAuthFailed'), 'error');
+    } catch (err) {
+      const errKey = mapFirebaseAuthError(err);
+      setErrorMsg(t(errKey) || t('authInvalidCredentials'));
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('');
+    setGoogleSubmitting(true);
+    try {
+      const res = await signInWithGoogle();
+      if (res.profile) {
+        navigate(res.profile.role === 'admin' ? '/dashboard' : '/customer-dashboard', {
+          replace: true,
+        });
+      } else {
+        navigate('/register', { replace: true });
+      }
+    } catch (err) {
+      const errKey = mapFirebaseAuthError(err);
+      const msg = t(errKey) || t('googleAuthFailed');
+      setErrorMsg(msg);
+      toast(msg, 'error');
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetStatus(null);
+
+    if (!isValidEmailFormat(resetEmail)) {
+      setResetStatus({ type: 'error', text: t('authInvalidEmail') });
+      return;
+    }
+
+    setResetSubmitting(true);
+    try {
+      await sendPasswordReset(resetEmail);
+      setResetStatus({ type: 'success', text: t('passwordResetSent') });
+    } catch (err) {
+      const errKey = mapFirebaseAuthError(err);
+      // Avoid enumerating whether an email is registered on user-not-found
+      if (errKey === 'authInvalidCredentials') {
+        setResetStatus({ type: 'success', text: t('passwordResetSent') });
+      } else {
+        setResetStatus({ type: 'error', text: t(errKey) || t('authGenericError') });
+      }
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
+  const isBusy = submitting || googleSubmitting || loading;
 
   return (
     <div className="login-screen">
@@ -69,18 +152,162 @@ export const LoginPage: React.FC = () => {
           </span>
         </div>
 
-        <h1 className="login-card__title">{t('signIn')}</h1>
-        <p className="login-card__subtitle">{t('signInToContinue')}</p>
+        {!resetMode ? (
+          <>
+            <h1 className="login-card__title">{t('signIn')}</h1>
+            <p className="login-card__subtitle">{t('signInCredentialsSubtitle')}</p>
 
-        <button
-          type="button"
-          className="google-btn"
-          disabled={submitting || loading}
-          onClick={handleGoogleSignIn}
-        >
-          <GoogleMark />
-          <span>{submitting ? t('signingInWithGoogle') : t('continueWithGoogle')}</span>
-        </button>
+            {errorMsg && (
+              <div className="auth-error-alert" role="alert">
+                <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+                  error
+                </span>
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleCredentialsSubmit}>
+              <div className="field">
+                <label htmlFor="login-identifier">{t('usernameOrEmail')}</label>
+                <input
+                  id="login-identifier"
+                  type="text"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder={t('usernameOrEmailPlaceholder')}
+                  autoComplete="username"
+                  disabled={isBusy}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <div className="flex-between" style={{ marginBottom: 4 }}>
+                  <label htmlFor="login-password" style={{ marginBottom: 0 }}>
+                    {t('password')}
+                  </label>
+                  <button
+                    type="button"
+                    className="link-inline-btn"
+                    onClick={() => {
+                      setResetMode(true);
+                      setResetStatus(null);
+                      if (identifier.includes('@')) setResetEmail(identifier.trim());
+                    }}
+                  >
+                    {t('forgotPassword')}
+                  </button>
+                </div>
+                <div className="password-field">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    disabled={isBusy}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? t('hidePassword') : t('showPassword')}
+                    title={showPassword ? t('hidePassword') : t('showPassword')}
+                  >
+                    <span className="material-symbols-rounded" style={{ fontSize: 19 }}>
+                      {showPassword ? 'visibility_off' : 'visibility'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <button type="submit" className="btn btn--primary btn--block" disabled={isBusy}>
+                <span className="material-symbols-rounded">login</span>
+                <span>{submitting ? t('signingIn') : t('login')}</span>
+              </button>
+            </form>
+
+            <div className="auth-divider">
+              <span>{t('or')}</span>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="google-btn google-btn--sm"
+                disabled={isBusy}
+                onClick={handleGoogleSignIn}
+              >
+                <GoogleMark size={15} />
+                <span>{googleSubmitting ? t('signingInWithGoogle') : t('continueWithGoogle')}</span>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h1 className="login-card__title">{t('resetPasswordTitle')}</h1>
+            <p className="login-card__subtitle">{t('resetPasswordSubtitle')}</p>
+
+            <div className="auth-info-alert" style={{ marginBottom: 14 }}>
+              <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+                verified_user
+              </span>
+              <span>{t('resetPasswordVerificationPolicy')}</span>
+            </div>
+
+            {resetStatus && (
+              <div
+                className={
+                  resetStatus.type === 'error' ? 'auth-error-alert' : 'auth-info-alert'
+                }
+                role="status"
+              >
+                <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
+                  {resetStatus.type === 'error' ? 'error' : 'mark_email_read'}
+                </span>
+                <span>{resetStatus.text}</span>
+              </div>
+            )}
+
+            <form onSubmit={handlePasswordReset}>
+              <div className="field">
+                <label htmlFor="reset-email">{t('email')}</label>
+                <input
+                  id="reset-email"
+                  type="email"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  autoComplete="email"
+                  disabled={resetSubmitting}
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="btn btn--primary btn--block"
+                disabled={resetSubmitting}
+              >
+                <span className="material-symbols-rounded">mail</span>
+                <span>{resetSubmitting ? t('sending') : t('sendRecoveryEmail')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn--ghost btn--block"
+                style={{ marginTop: 10 }}
+                onClick={() => {
+                  setResetMode(false);
+                  setResetStatus(null);
+                }}
+              >
+                <span>{t('backToLogin')}</span>
+              </button>
+            </form>
+          </>
+        )}
 
         <div className="login-hint">
           <span>{t('dontHaveAccount')} </span>

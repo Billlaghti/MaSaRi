@@ -1,9 +1,14 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth, testConnection } from '../firebase/config';
 import {
   fetchUserPrivateInfo,
   fetchUserProfile,
+  registerWithEmailPassword,
+  reloadVerificationStatus,
+  requestPasswordReset,
+  sendVerificationEmailToCurrentUser,
+  signInWithCredentials as signInWithCredentialsService,
   signInWithGooglePopup,
   signOutUser,
 } from '../services/authService';
@@ -20,7 +25,24 @@ interface AuthContextValue {
   business: Business | null;
   loading: boolean;
   needsOnboarding: boolean;
+  emailVerified: boolean;
+  profileLoadError: string | null;
+  signInWithCredentials: (
+    identifier: string,
+    password: string
+  ) => Promise<{ user: FirebaseUser; profile: UserProfile | null }>;
   signInWithGoogle: () => Promise<{ user: FirebaseUser; profile: UserProfile | null }>;
+  registerCustomerWithEmail: (input: {
+    username: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    fullName?: string;
+    phone?: string;
+  }) => Promise<{ user: FirebaseUser; profile: UserProfile }>;
+  sendVerificationEmail: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
 }
@@ -34,14 +56,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [business, setBusiness] = useState<Business | null>(null);
   const [loading, setLoading] = useState(true);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const authBusyRef = useRef(false);
 
   const loadUserRecords = useCallback(async (user: FirebaseUser): Promise<UserProfile | null> => {
+    setProfileLoadError(null);
     const [prof, priv] = await Promise.all([
       fetchUserProfile(user.uid),
       fetchUserPrivateInfo(user.uid).catch(() => null),
     ]);
     setProfile(prof);
     setPrivateInfo(priv);
+    setEmailVerified(Boolean(user.emailVerified));
     if (prof?.role === 'admin' && prof.businessId) {
       const biz = await getBusiness(prof.businessId);
       setBusiness(biz);
@@ -56,20 +83,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
+      setEmailVerified(Boolean(user?.emailVerified));
+
       if (!user) {
         setProfile(null);
         setPrivateInfo(null);
         setBusiness(null);
+        setProfileLoadError(null);
         setLoading(false);
         return;
       }
+
+      if (authBusyRef.current) {
+        return;
+      }
+
       setLoading(true);
       try {
         await loadUserRecords(user);
-      } catch {
+      } catch (err) {
         setProfile(null);
         setPrivateInfo(null);
         setBusiness(null);
+        setProfileLoadError(err instanceof Error ? err.message : 'Unable to load profile');
       } finally {
         setLoading(false);
       }
@@ -96,16 +132,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser, toast]);
 
+  const signInWithCredentials = useCallback(
+    async (identifier: string, password: string) => {
+      authBusyRef.current = true;
+      setLoading(true);
+      try {
+        const user = await signInWithCredentialsService(identifier, password);
+        setFirebaseUser(user);
+        setEmailVerified(Boolean(user.emailVerified));
+        const prof = await loadUserRecords(user);
+        return { user, profile: prof };
+      } finally {
+        authBusyRef.current = false;
+        setLoading(false);
+      }
+    },
+    [loadUserRecords]
+  );
+
   const signInWithGoogle = useCallback(async () => {
-    const user = await signInWithGooglePopup();
-    setFirebaseUser(user);
-    const prof = await loadUserRecords(user);
-    return { user, profile: prof };
+    authBusyRef.current = true;
+    try {
+      const user = await signInWithGooglePopup();
+      setFirebaseUser(user);
+      setEmailVerified(Boolean(user.emailVerified));
+      const prof = await loadUserRecords(user);
+      return { user, profile: prof };
+    } finally {
+      authBusyRef.current = false;
+      setLoading(false);
+    }
   }, [loadUserRecords]);
+
+  const registerCustomerWithEmail = useCallback(
+    async (input: {
+      username: string;
+      email: string;
+      password: string;
+      confirmPassword: string;
+      fullName?: string;
+      phone?: string;
+    }) => {
+      authBusyRef.current = true;
+      setLoading(true);
+      try {
+        const res = await registerWithEmailPassword(input);
+        setFirebaseUser(res.user);
+        setEmailVerified(Boolean(res.user.emailVerified));
+        const prof = await loadUserRecords(res.user);
+        return { user: res.user, profile: prof || res.profile };
+      } finally {
+        authBusyRef.current = false;
+        setLoading(false);
+      }
+    },
+    [loadUserRecords]
+  );
+
+  const sendVerificationEmail = useCallback(async () => {
+    await sendVerificationEmailToCurrentUser();
+  }, []);
+
+  const refreshVerificationStatus = useCallback(async () => {
+    const verified = await reloadVerificationStatus();
+    setEmailVerified(verified);
+    const current = auth.currentUser;
+    if (current) {
+      setFirebaseUser(current);
+      await loadUserRecords(current).catch(() => undefined);
+    }
+    return verified;
+  }, [loadUserRecords]);
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    await requestPasswordReset(email);
+  }, []);
 
   const refreshProfile = useCallback(async (): Promise<UserProfile | null> => {
     const current = auth.currentUser;
     if (!current) return null;
+    setEmailVerified(Boolean(current.emailVerified));
     return loadUserRecords(current);
   }, [loadUserRecords]);
 
@@ -119,9 +225,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile(null);
     setPrivateInfo(null);
     setBusiness(null);
+    setEmailVerified(false);
+    setProfileLoadError(null);
   }, []);
 
-  const needsOnboarding = Boolean(firebaseUser && !profile && !loading);
+  const needsOnboarding = Boolean(firebaseUser && !profile && !loading && !profileLoadError);
 
   return (
     <AuthContext.Provider
@@ -132,7 +240,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         business,
         loading,
         needsOnboarding,
+        emailVerified,
+        profileLoadError,
+        signInWithCredentials,
         signInWithGoogle,
+        registerCustomerWithEmail,
+        sendVerificationEmail,
+        refreshVerificationStatus,
+        sendPasswordReset,
         signOut,
         refreshProfile,
       }}

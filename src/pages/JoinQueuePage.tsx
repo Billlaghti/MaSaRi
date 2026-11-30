@@ -13,15 +13,20 @@ import {
 } from '../services/businessService';
 import {
   cancelTicket,
-  computeQueueStats,
   createTicket,
   findTicketByCode,
-  positionInQueue,
-  subscribeBusinessTickets,
+  subscribeBusinessPublicDisplays,
 } from '../services/queueService';
 import { estimateWaitMinutes } from '../utils/format';
 import { startTicketSession } from '../utils/ticketSession';
-import type { Branch, Business, Queue, Ticket, TicketCodeIndex } from '../types/models';
+import type {
+  Branch,
+  Business,
+  PublicDisplaySnapshot,
+  Queue,
+  Ticket,
+  TicketCodeIndex,
+} from '../types/models';
 
 export const JoinQueuePage: React.FC = () => {
   const { firebaseUser, profile, loading } = useAuth();
@@ -40,10 +45,11 @@ export const JoinQueuePage: React.FC = () => {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
   const [queues, setQueues] = useState<Queue[]>([]);
-  const [bizTickets, setBizTickets] = useState<Ticket[]>([]);
+  const [publicDisplays, setPublicDisplays] = useState<Record<string, PublicDisplaySnapshot>>({});
 
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null);
   const [createdQueue, setCreatedQueue] = useState<Queue | null>(null);
+  const [createdPosition, setCreatedPosition] = useState<number>(1);
   const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -55,7 +61,7 @@ export const JoinQueuePage: React.FC = () => {
     if (!selectedBiz) {
       setBranches([]);
       setQueues([]);
-      setBizTickets([]);
+      setPublicDisplays({});
       return;
     }
     Promise.all([listBranches(selectedBiz.id, true), listQueues(selectedBiz.id)]).then(
@@ -64,7 +70,7 @@ export const JoinQueuePage: React.FC = () => {
         setQueues(qs.filter((q) => q.enabled !== false));
       }
     );
-    return subscribeBusinessTickets(selectedBiz.id, setBizTickets);
+    return subscribeBusinessPublicDisplays(selectedBiz.id, setPublicDisplays);
   }, [selectedBiz]);
 
   if (!loading && profile?.role === 'admin') {
@@ -96,6 +102,7 @@ export const JoinQueuePage: React.FC = () => {
       navigate('/login');
       return;
     }
+    const waitingBefore = publicDisplays[queue.id]?.waitingCount ?? 0;
     setBusyQueueId(queue.id);
     try {
       const ticket = await createTicket({
@@ -106,6 +113,7 @@ export const JoinQueuePage: React.FC = () => {
         customerName: profile?.fullName || firebaseUser.displayName || 'Customer',
       });
       toast(t('ticketCreated'), 'success');
+      setCreatedPosition(Math.max(1, waitingBefore + 1));
       setCreatedTicket(ticket);
       setCreatedQueue(queue);
     } catch (err) {
@@ -143,9 +151,7 @@ export const JoinQueuePage: React.FC = () => {
     ? queues.filter((q) => q.branchId === selectedBranch.id)
     : [];
 
-  const createdPos = createdTicket
-    ? positionInQueue(bizTickets, createdTicket.id) || 1
-    : 1;
+  const createdPos = createdTicket ? createdPosition : 1;
   const createdEta = estimateWaitMinutes(createdPos, createdQueue?.avgServiceMin || 5);
 
   return (
@@ -321,8 +327,8 @@ export const JoinQueuePage: React.FC = () => {
                       </div>
                     ) : (
                       branchQueues.map((q) => {
-                        const stats = computeQueueStats(bizTickets, q.id);
-                        const isFull = q.maxSize > 0 && stats.waiting >= q.maxSize;
+                        const waitingCount = publicDisplays[q.id]?.waitingCount ?? 0;
+                        const isFull = q.maxSize > 0 && waitingCount >= q.maxSize;
                         const disabled = q.status !== 'open' || isFull || busyQueueId === q.id;
                         const qName = lang === 'ar' && q.nameAr ? q.nameAr : q.name;
                         return (
@@ -338,9 +344,9 @@ export const JoinQueuePage: React.FC = () => {
                             <div style={{ flex: 1 }}>
                               <div className="pick-card__title">{qName}</div>
                               <div className="pick-card__meta">
-                                {stats.waiting}
+                                {waitingCount}
                                 {q.maxSize ? `/${q.maxSize}` : ''} {t('people')} · ~
-                                {estimateWaitMinutes(stats.waiting + 1, q.avgServiceMin)}{' '}
+                                {estimateWaitMinutes(waitingCount + 1, q.avgServiceMin)}{' '}
                                 {t('minutes')}
                               </div>
                             </div>

@@ -13,10 +13,11 @@ import {
   updateBusinessProfile,
 } from '../services/businessService';
 import { registerWebPushToken } from '../services/messagingService';
+import { EmailVerificationBanner } from '../components/common/EmailVerificationBanner';
 import type { Branch, Queue } from '../types/models';
 
 export const SettingsPage: React.FC = () => {
-  const { firebaseUser, business, refreshProfile } = useAuth();
+  const { firebaseUser, business, emailVerified, refreshProfile } = useAuth();
   const { lang, setLang, t } = useI18n();
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
@@ -56,6 +57,10 @@ export const SettingsPage: React.FC = () => {
 
   const handleSaveUsername = async () => {
     if (!business) return;
+    if (!emailVerified) {
+      setUsernameStatus(t('verifyEmailToUnlockFeature'));
+      return;
+    }
     const cleaned = normalizeCompanyUsername(newUsername);
     if (!isValidCompanyUsernameFormat(cleaned)) {
       setUsernameStatus(t('invalidCompanyUsername'));
@@ -109,6 +114,10 @@ export const SettingsPage: React.FC = () => {
         <h1 style={{ fontSize: 22 }}>{t('settings')}</h1>
       </div>
 
+      <div style={{ marginTop: 14 }}>
+        <EmailVerificationBanner showRecoveryAction />
+      </div>
+
       <div className="section-title">{t('businessIdentity')}</div>
       <div className="card settings-group">
         <div className="option-row">
@@ -124,10 +133,17 @@ export const SettingsPage: React.FC = () => {
             <div className="muted" style={{ fontSize: 12 }}>
               @{business?.companyUsername || '—'}
             </div>
+            {!emailVerified && (
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                {t('verifyEmailToUnlockFeature')}
+              </div>
+            )}
           </div>
           <button
             type="button"
             className="btn btn--secondary btn--sm"
+            disabled={!emailVerified}
+            title={!emailVerified ? t('verifyEmailToUnlockFeature') : undefined}
             onClick={() => {
               setNewUsername(business?.companyUsername || '');
               setUsernameStatus('');
@@ -211,9 +227,9 @@ export const SettingsPage: React.FC = () => {
         </div>
         <div className="option-row">
           <span>{t('emailVerification')}</span>
-          <span className={`badge ${firebaseUser?.emailVerified ? 'badge--open' : 'badge--waiting'}`}>
+          <span className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}>
             <span className="badge__dot" />
-            {firebaseUser?.emailVerified ? t('verified') : t('notVerified')}
+            {emailVerified ? t('verified') : t('unverified')}
           </span>
         </div>
       </div>

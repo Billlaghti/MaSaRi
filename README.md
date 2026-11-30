@@ -125,15 +125,26 @@ npm run build        # Build production assets into dist/
 
 ---
 
-## Firebase & GitHub Actions Deployment
+## Firebase Setup, Authentication & Default Accounts
 
-1. **Firebase Console Setup**:
+1. **Firebase Console Configuration**:
    - Project ID: `gen-lang-client-0737037315`
    - Firestore Database ID: `ai-studio-ef0d3dab-49a4-4f35-b5d1-0ff7fea0119d`
-   - Ensure **Google** sign-in provider is enabled under **Authentication → Sign-in method** and your preview / production domains are added to **Authorized domains**.
+   - Under **Authentication → Sign-in method**, ensure both **Email/Password** and **Google** providers are enabled.
+   - Under **Authentication → Settings → Authorized domains**, add all preview and production domains (e.g., `masari.billlaghti.workers.dev`).
+   - Under **Authentication → Settings → Password policy**, set **Minimum password length** to `5` if provisioning the literal default `"admin"` password.
    - To enable Web Push (`VITE_FIREBASE_VAPID_KEY`), generate a Web Push certificate key pair under **Project Settings → Cloud Messaging → Web configuration**.
 
-2. **Deploy Rules, Indexes, Hosting & Functions**:
+2. **Provisioning Default Firebase Accounts (`admin` / `customer`)**:
+   Default development/test accounts are never hardcoded in client JavaScript. Run the idempotent server-side provisioning script with Application Default Credentials:
+   ```bash
+   cd functions && npm install && cd ..
+   GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json npm run provision:defaults
+   ```
+   *(Or after `gcloud auth application-default login`, run `npm run provision:defaults`.)*
+   This idempotently creates/reuses real Firebase Auth users, sets Firebase Custom Claims (`role: "admin"` with `businessId: "biz_masari_default"` for `admin`, and `role: "customer"` for `customer`), populates `/usernames/*`, `/users/*`, `/users/*/private/info`, and seeds the default MaSaRi business/branch/queue.
+
+3. **Deploy Rules, Indexes, Hosting & Functions**:
    ```bash
    firebase login
    firebase deploy --only firestore:rules,firestore:indexes,hosting
@@ -141,7 +152,8 @@ npm run build        # Build production assets into dist/
    firebase deploy --only functions
    ```
 
-3. **GitHub Actions Secrets**:
+4. **GitHub Actions Secrets**:
    Add the following repository secrets in **GitHub → Settings → Secrets and variables → Actions**:
    - `FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0737037315`: Firebase Hosting deploy service account JSON (generated via `firebase init hosting:github`).
    - `VITE_FIREBASE_VAPID_KEY` *(optional)*: Your Web Push VAPID key.
+

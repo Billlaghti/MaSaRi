@@ -13,7 +13,7 @@ import { startOfDay } from '../utils/format';
 import type { Branch, Queue, Ticket } from '../types/models';
 
 export const DashboardPage: React.FC = () => {
-  const { business } = useAuth();
+  const { business, emailVerified } = useAuth();
   const { lang, t } = useI18n();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [queues, setQueues] = useState<Queue[]>([]);
@@ -71,6 +71,14 @@ export const DashboardPage: React.FC = () => {
             {todayLabel}
           </div>
         </div>
+        <Link
+          to="/settings"
+          className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}
+          title={t('emailVerificationStatusLabel')}
+        >
+          <span className="badge__dot" />
+          {emailVerified ? t('verified') : t('unverified')}
+        </Link>
       </div>
 
       <div className="stats-grid" style={{ marginTop: 18 }}>
