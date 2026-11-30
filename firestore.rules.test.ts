@@ -15,11 +15,12 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).not.toMatch(/allow\s+(read|write)\s*:\s*if\s+true\b/);
   });
 
-  it('prevents user enumeration, self-assigned admin roles, and role escalation on /users/{userId}', () => {
+  it('prevents user enumeration, default-business admin hijacking, and role escalation on /users/{userId}', () => {
     expect(rulesContent).toContain('match /users/{userId}');
     expect(rulesContent).toContain('allow list: if false;');
-    expect(rulesContent).toContain('isAdminClaim()');
-    expect(rulesContent).toContain('request.auth.token.role == \'admin\'');
+    expect(rulesContent).toContain("incoming().businessId != 'biz_masari_default'");
+    expect(rulesContent).toContain('!exists(/databases/$(database)/documents/businesses/$(incoming().businessId))');
+    expect(rulesContent).toContain('existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))');
     expect(rulesContent).toContain('incoming().role == existing().role');
     expect(rulesContent).toContain("incoming().get('businessId', '') == existing().get('businessId', '')");
   });

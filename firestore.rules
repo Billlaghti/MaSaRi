@@ -27,10 +27,6 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isAdminClaim() {
-      return isSignedIn() && request.auth.token.role == 'admin';
-    }
-
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
@@ -324,7 +320,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Users (Owner-Only PII + Strict Role Immutability & Custom Claim Admin Guard)
+    // Users (Owner-Only PII + Strict Role Immutability & Atomic Business Creation Guard)
     // =========================================================================
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -340,9 +336,10 @@ service cloud.firestore {
           (incoming().role == 'customer' && (!('businessId' in incoming()) || incoming().businessId == ''))
           || (
             incoming().role == 'admin'
-            && isAdminClaim()
             && 'businessId' in incoming()
             && isValidId(incoming().businessId)
+            && incoming().businessId != 'biz_masari_default'
+            && !exists(/databases/$(database)/documents/businesses/$(incoming().businessId))
             && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))
             && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid
           )
@@ -403,16 +400,16 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Global Company Username Registry (Verification-Gated Sensitive Identity)
+    // Global Company Username Registry (Atomic Creation + Verified Modification)
     // =========================================================================
     match /companyUsernames/{code} {
       allow get: if isValidCompanyCode(code);
       allow list: if false;
 
-      allow create: if isVerifiedUser()
-        && isAdminClaim()
+      allow create: if isSignedIn()
         && isValidCompanyCode(code)
         && isValidCompanyUsername(incoming(), code)
+        && incoming().businessId != 'biz_masari_default'
         && incoming().createdAt == request.time
         && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId))
         && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerUid == request.auth.uid;
@@ -420,7 +417,6 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isVerifiedUser()
-        && isAdminClaim()
         && isValidCompanyCode(code)
         && existing().ownerUid == request.auth.uid;
     }
@@ -432,9 +428,9 @@ service cloud.firestore {
       allow get: if isValidId(businessId) && isSignedIn();
       allow list: if isSignedIn();
 
-      allow create: if isVerifiedUser()
-        && isAdminClaim()
+      allow create: if isSignedIn()
         && isValidId(businessId)
+        && businessId != 'biz_masari_default'
         && isValidBusiness(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -455,7 +451,6 @@ service cloud.firestore {
           incoming().companyUsername == existing().companyUsername
           || (
             isVerifiedUser()
-            && isAdminClaim()
             && existsAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername))
             && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.businessId == businessId
             && getAfter(/databases/$(database)/documents/companyUsernames/$(incoming().companyUsername)).data.ownerUid == request.auth.uid
@@ -469,17 +464,27 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // Staff Membership Subcollection (Verification-Gated Privilege Grants)
+      // Staff Membership Subcollection (Atomic Owner Bootstrap + Verified Staff Management)
       match /members/{memberId} {
         allow get: if isValidId(businessId) && isValidId(memberId) && isBusinessStaff(businessId);
         allow list: if isValidId(businessId) && isBusinessStaff(businessId);
-        allow create: if isVerifiedUser()
+        allow create: if isSignedIn()
           && isValidId(businessId)
           && isValidId(memberId)
-          && isBusinessOwner(businessId)
           && isValidMember(incoming(), memberId)
           && incoming().addedBy == request.auth.uid
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && (
+            (isVerifiedUser() && isBusinessOwner(businessId))
+            || (
+              memberId == request.auth.uid
+              && incoming().role == 'owner'
+              && businessId != 'biz_masari_default'
+              && !exists(/databases/$(database)/documents/businesses/$(businessId))
+              && existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+              && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid
+            )
+          );
         allow update: if false;
         allow delete: if isVerifiedUser()
           && isValidId(businessId)

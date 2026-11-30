@@ -4,6 +4,7 @@ import { auth, testConnection } from '../firebase/config';
 import {
   fetchUserPrivateInfo,
   fetchUserProfile,
+  registerBusinessWithEmailPassword,
   registerWithEmailPassword,
   reloadVerificationStatus,
   requestPasswordReset,
@@ -14,7 +15,7 @@ import {
 } from '../services/authService';
 import { getBusiness } from '../services/businessService';
 import { cleanupUserPushToken, subscribeForegroundPush } from '../services/messagingService';
-import type { Business, UserPrivateInfo, UserProfile } from '../types/models';
+import type { Business, BusinessMode, UserPrivateInfo, UserProfile } from '../types/models';
 import { useToast } from '../components/ui/ToastProvider';
 import { playChime } from '../utils/sound';
 
@@ -39,6 +40,16 @@ interface AuthContextValue {
     confirmPassword: string;
     fullName?: string;
     phone?: string;
+  }) => Promise<{ user: FirebaseUser; profile: UserProfile }>;
+  registerBusinessWithEmail: (input: {
+    username: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    fullName: string;
+    businessName: string;
+    companyUsername: string;
+    businessMode: BusinessMode;
   }) => Promise<{ user: FirebaseUser; profile: UserProfile }>;
   sendVerificationEmail: () => Promise<void>;
   refreshVerificationStatus: () => Promise<boolean>;
@@ -189,6 +200,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [loadUserRecords]
   );
 
+  const registerBusinessWithEmail = useCallback(
+    async (input: {
+      username: string;
+      email: string;
+      password: string;
+      confirmPassword: string;
+      fullName: string;
+      businessName: string;
+      companyUsername: string;
+      businessMode: BusinessMode;
+    }) => {
+      authBusyRef.current = true;
+      setLoading(true);
+      try {
+        const res = await registerBusinessWithEmailPassword(input);
+        setFirebaseUser(res.user);
+        setEmailVerified(Boolean(res.user.emailVerified));
+        const prof = await loadUserRecords(res.user);
+        return { user: res.user, profile: prof || res.profile };
+      } finally {
+        authBusyRef.current = false;
+        setLoading(false);
+      }
+    },
+    [loadUserRecords]
+  );
+
   const sendVerificationEmail = useCallback(async () => {
     await sendVerificationEmailToCurrentUser();
   }, []);
@@ -245,6 +283,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInWithCredentials,
         signInWithGoogle,
         registerCustomerWithEmail,
+        registerBusinessWithEmail,
         sendVerificationEmail,
         refreshVerificationStatus,
         sendPasswordReset,

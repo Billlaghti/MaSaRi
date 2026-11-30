@@ -66,6 +66,27 @@ export function validateRegistrationInput(input: {
   return null;
 }
 
+export function validateBusinessRegistrationInput(input: {
+  username: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  fullName: string;
+  businessName: string;
+  companyUsername: string;
+}): string | null {
+  const baseError = validateRegistrationInput(input);
+  if (baseError) return baseError;
+  if (!input.fullName.trim() || !input.businessName.trim()) {
+    return 'missingFields';
+  }
+  const code = normalizeCompanyUsername(input.companyUsername);
+  if (!isValidCompanyUsernameFormat(code)) {
+    return 'invalidCompanyUsername';
+  }
+  return null;
+}
+
 export function mapFirebaseAuthError(error: unknown): string {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -75,10 +96,16 @@ export function mapFirebaseAuthError(error: unknown): string {
   const key = code || msg;
 
   switch (key) {
+    case 'missingFields':
+      return 'missingFields';
     case 'invalidUsernameFormat':
       return 'invalidUsernameFormat';
     case 'usernameTaken':
       return 'usernameTaken';
+    case 'invalidCompanyUsername':
+      return 'invalidCompanyUsername';
+    case 'companyUsernameTaken':
+      return 'companyUsernameTaken';
     case 'passwordMismatch':
       return 'passwordMismatch';
     case 'auth/invalid-credential':
@@ -262,6 +289,63 @@ export async function registerWithEmailPassword(input: {
   }
 }
 
+/**
+ * Registers a Business (Administrator) account via Firebase Email & Password and atomically
+ * provisions its brand-new company, @companyUsername reservation, and owner profile.
+ */
+export async function registerBusinessWithEmailPassword(input: {
+  username: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  fullName: string;
+  businessName: string;
+  companyUsername: string;
+  businessMode: BusinessMode;
+}): Promise<{ user: FirebaseUser; profile: UserProfile }> {
+  const validationError = validateBusinessRegistrationInput(input);
+  if (validationError) {
+    throw Object.assign(new Error(validationError), { code: validationError });
+  }
+
+  const cleanUsername = normalizeUsername(input.username);
+  const cleanEmail = input.email.trim().toLowerCase().slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN);
+  const cleanFullName = input.fullName.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
+  const code = normalizeCompanyUsername(input.companyUsername);
+
+  const [usernameFree, companyFree] = await Promise.all([
+    isUsernameAvailable(cleanUsername),
+    isCompanyUsernameAvailable(code),
+  ]);
+  if (!usernameFree) {
+    throw Object.assign(new Error('usernameTaken'), { code: 'usernameTaken' });
+  }
+  if (!companyFree) {
+    throw Object.assign(new Error('companyUsernameTaken'), { code: 'companyUsernameTaken' });
+  }
+
+  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, input.password);
+  const firebaseUser = cred.user;
+
+  try {
+    await updateProfile(firebaseUser, { displayName: cleanFullName }).catch(() => undefined);
+    const res = await completeBusinessRegistration(firebaseUser, {
+      fullName: cleanFullName,
+      username: cleanUsername,
+      businessName: input.businessName,
+      companyUsername: code,
+      businessMode: input.businessMode,
+    });
+    if ('error' in res) {
+      throw Object.assign(new Error(res.error), { code: res.error });
+    }
+    return { user: firebaseUser, profile: res.profile };
+  } catch (err) {
+    await deleteUser(firebaseUser).catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function sendVerificationEmailToCurrentUser(): Promise<void> {
   const user = auth.currentUser;
   if (!user) throw new Error('Authentication required');
@@ -423,14 +507,15 @@ export async function completeCustomerRegistration(
 }
 
 /**
- * Provisioning a Business Owner account requires server-assigned Firebase Admin Custom Claims
- * (`role: 'admin'`) and verified email (enforced by Firestore Security Rules).
- * Standard public registration uses Customer accounts only.
+ * Completes Business (Administrator) account setup atomically for a brand-new company.
+ * Enforces unique @companyUsername and optional login username, and creates the initial
+ * owner membership record alongside the business document (blocking existing/default hijacks).
  */
 export async function completeBusinessRegistration(
   firebaseUser: FirebaseUser,
   input: {
     fullName: string;
+    username?: string;
     businessName: string;
     companyUsername: string;
     businessMode: BusinessMode;
@@ -439,20 +524,28 @@ export async function completeBusinessRegistration(
   const existing = await fetchUserProfile(firebaseUser.uid);
   if (existing) return { profile: existing };
 
-  const tokenResult = await firebaseUser.getIdTokenResult();
-  if (tokenResult.claims.role !== 'admin' || !firebaseUser.emailVerified) {
-    return { error: 'adminClaimRequired' };
-  }
-
   const fullName = (input.fullName || firebaseUser.displayName || 'Business Owner')
     .trim()
     .slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
   const businessName = input.businessName.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
   const code = normalizeCompanyUsername(input.companyUsername);
   const businessMode: BusinessMode = input.businessMode === 'orders' ? 'orders' : 'queue';
+  const cleanEmail = (firebaseUser.email || '').trim().toLowerCase().slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN);
 
   if (!fullName || !businessName) return { error: 'missingFields' };
   if (!isValidCompanyUsernameFormat(code)) return { error: 'invalidCompanyUsername' };
+
+  let cleanUsername = '';
+  if (input.username && input.username.trim()) {
+    cleanUsername = normalizeUsername(input.username);
+    if (!isValidUsernameFormat(cleanUsername)) {
+      return { error: 'invalidUsernameFormat' };
+    }
+    const unameFree = await isUsernameAvailable(cleanUsername);
+    if (!unameFree) {
+      return { error: 'usernameTaken' };
+    }
+  }
 
   const available = await isCompanyUsernameAvailable(code);
   if (!available) return { error: 'companyUsernameTaken' };
@@ -461,6 +554,15 @@ export async function completeBusinessRegistration(
 
   try {
     const batch = writeBatch(db);
+
+    if (cleanUsername && cleanEmail) {
+      batch.set(doc(db, 'usernames', cleanUsername), {
+        username: cleanUsername,
+        email: cleanEmail,
+        uid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
 
     batch.set(doc(db, 'companyUsernames', code), {
       code,
@@ -499,13 +601,16 @@ export async function completeBusinessRegistration(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (cleanUsername) {
+      userDoc.username = cleanUsername;
+    }
     if (firebaseUser.photoURL) {
       userDoc.photoURL = firebaseUser.photoURL.slice(0, 500);
     }
     batch.set(doc(db, 'users', firebaseUser.uid), userDoc);
 
     batch.set(doc(db, 'users', firebaseUser.uid, 'private', 'info'), {
-      email: (firebaseUser.email || '').slice(0, SCHEMA_LIMITS.MAX_EMAIL_LEN),
+      email: cleanEmail,
       phone: '',
       emailVerified: Boolean(firebaseUser.emailVerified),
       notificationsEnabled: true,
@@ -519,6 +624,7 @@ export async function completeBusinessRegistration(
       profile: {
         uid: firebaseUser.uid,
         role: 'admin',
+        username: cleanUsername || undefined,
         fullName,
         businessId,
         photoURL: firebaseUser.photoURL || undefined,

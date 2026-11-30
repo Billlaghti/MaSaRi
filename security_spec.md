@@ -5,13 +5,14 @@
 2. **Identity Integrity & No Mandatory Verification on Basic Signup**:
    - A user document `/users/{userId}` can only be created when `isSignedIn()`, `userId == request.auth.uid`, `uid == request.auth.uid`, `createdAt == request.time`, and `updatedAt == request.time`.
    - New accounts can register and use basic queue/ticket features immediately without mandatory email verification.
-3. **Anti-Privilege Escalation & Admin Custom Claim Guard**:
-   - Client user creation on `/users/{userId}` can ONLY assign `role == 'customer'`. Setting `role == 'admin'` requires a trusted server-side Firebase Custom Claim (`request.auth.token.role == 'admin'`).
+3. **Anti-Privilege Escalation & Atomic Business Creation Guard**:
+   - Client user creation on `/users/{userId}` can assign `role == 'customer'`, OR `role == 'admin'` strictly when atomically creating a **brand-new** non-default business (`businessId != 'biz_masari_default'`, `!exists(/businesses/{businessId})`, `existsAfter(/businesses/{businessId})`, and `getAfter(...).ownerUid == request.auth.uid`) alongside its matching `/companyUsernames/{code}` and initial owner `/members/{uid}`.
+   - Client registration can never target `'biz_masari_default'` or an existing business; default system administrator access to `'biz_masari_default'` requires server-side provisioning (`scripts/provision-default-accounts.mjs` / Admin SDK).
    - Users can never change `role` or `businessId` on `/users/{userId}` after creation.
-   - Only a business's `ownerUid` can add or remove `/businesses/{businessId}/members/{memberId}` records.
+   - Only a verified business `ownerUid` can add or remove other `/businesses/{businessId}/members/{memberId}` records.
 4. **Email Verification Anti-Spoofing & Selective Gating**:
    - `/users/{userId}/private/info.emailVerified` MUST match `request.auth.token.email_verified == true` so users cannot manually mark themselves verified.
-   - Sensitive / advanced operations (such as changing `@companyUsername` or creating `/companyUsernames/{code}`) enforce `request.auth.token.email_verified == true`.
+   - Sensitive post-creation operations (such as changing `@companyUsername`, deleting a `/companyUsernames/{code}` reservation, or managing additional staff members) enforce `request.auth.token.email_verified == true`.
 5. **Username Lookup Protection**:
    - `/usernames/{username}` supports single-document `get` for username-to-email sign-in resolution and strictly disables `list` (`allow list: if false`) to prevent user/email scraping.
 6. **Business-Level Isolation**:

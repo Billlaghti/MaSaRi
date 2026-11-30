@@ -24,6 +24,7 @@ import {
   isValidUsernameFormat,
   mapFirebaseAuthError,
   normalizeUsername,
+  validateBusinessRegistrationInput,
   validateRegistrationInput,
 } from '../services/authService';
 import type { NotificationRecord, Ticket } from '../types/models';
@@ -106,13 +107,53 @@ describe('Authentication helpers & error mapping', () => {
     ).toBe('passwordMismatch');
   });
 
+  it('validates business registration inputs and company username rules', () => {
+    expect(
+      validateBusinessRegistrationInput({
+        username: 'owner_wl',
+        email: 'owner@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+        fullName: 'Sara Ali',
+        businessName: 'Well Clinic',
+        companyUsername: 'WL',
+      })
+    ).toBeNull();
+
+    expect(
+      validateBusinessRegistrationInput({
+        username: 'owner_wl',
+        email: 'owner@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+        fullName: '',
+        businessName: 'Well Clinic',
+        companyUsername: 'WL',
+      })
+    ).toBe('missingFields');
+
+    expect(
+      validateBusinessRegistrationInput({
+        username: 'owner_wl',
+        email: 'owner@example.com',
+        password: 'password123',
+        confirmPassword: 'password123',
+        fullName: 'Sara Ali',
+        businessName: 'Well Clinic',
+        companyUsername: '---',
+      })
+    ).toBe('invalidCompanyUsername');
+  });
+
   it('maps Firebase Authentication and OAuth error codes to clean localization keys', () => {
     expect(mapFirebaseAuthError({ code: 'auth/invalid-credential' })).toBe('authInvalidCredentials');
     expect(mapFirebaseAuthError({ code: 'auth/user-not-found' })).toBe('authInvalidCredentials');
     expect(mapFirebaseAuthError({ code: 'auth/email-already-in-use' })).toBe('authEmailAlreadyInUse');
+    expect(mapFirebaseAuthError({ code: 'auth/operation-not-allowed' })).toBe('authEmailPasswordDisabled');
     expect(mapFirebaseAuthError({ code: 'auth/popup-closed-by-user' })).toBe('authPopupCancelled');
     expect(mapFirebaseAuthError({ code: 'auth/network-request-failed' })).toBe('authNetworkError');
     expect(mapFirebaseAuthError(new Error('usernameTaken'))).toBe('usernameTaken');
+    expect(mapFirebaseAuthError(new Error('companyUsernameTaken'))).toBe('companyUsernameTaken');
   });
 });
 

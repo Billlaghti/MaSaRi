@@ -5,12 +5,19 @@ import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../components/ui/ToastProvider';
 import {
+  completeBusinessRegistration,
   completeCustomerRegistration,
   isUsernameAvailable,
   isValidUsernameFormat,
   mapFirebaseAuthError,
   normalizeUsername,
 } from '../services/authService';
+import {
+  isCompanyUsernameAvailable,
+  isValidCompanyUsernameFormat,
+  normalizeCompanyUsername,
+} from '../services/businessService';
+import type { BusinessMode, UserRole } from '../types/models';
 
 const GoogleMark: React.FC<{ size?: number }> = ({ size = 15 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
@@ -38,6 +45,7 @@ export const RegisterPage: React.FC = () => {
     firebaseUser,
     profile,
     loading,
+    registerBusinessWithEmail,
     registerCustomerWithEmail,
     signInWithGoogle,
     refreshProfile,
@@ -48,17 +56,28 @@ export const RegisterPage: React.FC = () => {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const [username, setUsername] = useState('');
+  const [roleChoice, setRoleChoice] = useState<UserRole>('admin');
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [phone, setPhone] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [usernameFeedback, setUsernameFeedback] = useState<{ text: string; ok: boolean } | null>(
-    null
-  );
+
+  const [businessName, setBusinessName] = useState('');
+  const [companyUsername, setCompanyUsername] = useState('');
+  const [businessMode, setBusinessMode] = useState<BusinessMode>('queue');
+  const [phone, setPhone] = useState('');
+
+  const [accountUsernameFeedback, setAccountUsernameFeedback] = useState<{
+    text: string;
+    ok: boolean;
+  } | null>(null);
+  const [companyFeedback, setCompanyFeedback] = useState<{
+    text: string;
+    ok: boolean;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
@@ -79,11 +98,11 @@ export const RegisterPage: React.FC = () => {
   useEffect(() => {
     const clean = normalizeUsername(username);
     if (!clean) {
-      setUsernameFeedback(null);
+      setAccountUsernameFeedback(null);
       return;
     }
     if (!isValidUsernameFormat(clean)) {
-      setUsernameFeedback({ text: t('invalidUsernameFormat'), ok: false });
+      setAccountUsernameFeedback({ text: t('invalidUsernameFormat'), ok: false });
       return;
     }
     let cancelled = false;
@@ -91,12 +110,12 @@ export const RegisterPage: React.FC = () => {
       try {
         const available = await isUsernameAvailable(clean);
         if (cancelled) return;
-        setUsernameFeedback({
+        setAccountUsernameFeedback({
           text: available ? `@${clean} — ${t('usernameAvailable')}` : t('usernameTaken'),
           ok: available,
         });
       } catch {
-        // Ignore transient lookup error during typing
+        // Ignore transient lookup error while typing
       }
     }, 300);
     return () => {
@@ -105,58 +124,126 @@ export const RegisterPage: React.FC = () => {
     };
   }, [username, t]);
 
-  const handleEmailRegister = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (roleChoice !== 'admin') {
+      setCompanyFeedback(null);
+      return;
+    }
+    const clean = normalizeCompanyUsername(companyUsername);
+    if (!clean) {
+      setCompanyFeedback(null);
+      return;
+    }
+    if (!isValidCompanyUsernameFormat(clean)) {
+      setCompanyFeedback({ text: t('invalidCompanyUsername'), ok: false });
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const ok = await isCompanyUsernameAvailable(clean);
+        if (cancelled) return;
+        setCompanyFeedback({
+          text: ok ? `@${clean}` : t('companyUsernameTaken'),
+          ok,
+        });
+      } catch {
+        // Ignore transient lookup error while typing
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [companyUsername, roleChoice, t]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+
+    const cleanName = (fullName || firebaseUser?.displayName || '').trim();
+    if (!cleanName) {
+      setErrorMsg(t('missingFields'));
+      return;
+    }
+
+    if (roleChoice === 'admin') {
+      const code = normalizeCompanyUsername(companyUsername);
+      if (!businessName.trim() || !code) {
+        setErrorMsg(t('missingFields'));
+        return;
+      }
+      if (!isValidCompanyUsernameFormat(code)) {
+        setErrorMsg(t('invalidCompanyUsername'));
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
-      await registerCustomerWithEmail({
-        username,
-        email,
-        password,
-        confirmPassword,
-        fullName: fullName.trim() || normalizeUsername(username),
-        phone: phone.trim(),
-      });
-      toast(t('accountCreated'), 'success');
-      navigate('/customer-dashboard', { replace: true });
+      if (firebaseUser) {
+        if (username.trim() && !isValidUsernameFormat(username)) {
+          setErrorMsg(t('invalidUsernameFormat'));
+          return;
+        }
+
+        if (roleChoice === 'admin') {
+          const res = await completeBusinessRegistration(firebaseUser, {
+            fullName: cleanName,
+            username: username.trim() || undefined,
+            businessName: businessName.trim(),
+            companyUsername,
+            businessMode,
+          });
+          if ('error' in res) {
+            setErrorMsg(t(res.error) || res.error);
+            return;
+          }
+          await refreshProfile();
+          toast(t('accountCreated'), 'success');
+          navigate('/dashboard', { replace: true });
+        } else {
+          await completeCustomerRegistration(firebaseUser, {
+            fullName: cleanName,
+            username: username.trim() || undefined,
+            phone: phone.trim(),
+          });
+          await refreshProfile();
+          toast(t('accountCreated'), 'success');
+          navigate('/customer-dashboard', { replace: true });
+        }
+        return;
+      }
+
+      if (roleChoice === 'admin') {
+        await registerBusinessWithEmail({
+          username,
+          email,
+          password,
+          confirmPassword,
+          fullName: cleanName,
+          businessName: businessName.trim(),
+          companyUsername,
+          businessMode,
+        });
+        toast(t('accountCreated'), 'success');
+        navigate('/dashboard', { replace: true });
+      } else {
+        await registerCustomerWithEmail({
+          username,
+          email,
+          password,
+          confirmPassword,
+          fullName: cleanName,
+          phone: phone.trim(),
+        });
+        toast(t('accountCreated'), 'success');
+        navigate('/customer-dashboard', { replace: true });
+      }
     } catch (err) {
       const errKey = mapFirebaseAuthError(err);
       const msg = t(errKey) || t('authGenericError');
       setErrorMsg(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleCompleteGoogleOnboarding = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser) return;
-    setErrorMsg('');
-
-    const cleanName = (fullName || firebaseUser.displayName || '').trim();
-    if (!cleanName || !username.trim()) {
-      setErrorMsg(t('missingFields'));
-      return;
-    }
-    if (!isValidUsernameFormat(username)) {
-      setErrorMsg(t('invalidUsernameFormat'));
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      await completeCustomerRegistration(firebaseUser, {
-        fullName: cleanName,
-        username,
-        phone: phone.trim(),
-      });
-      await refreshProfile();
-      toast(t('accountCreated'), 'success');
-      navigate('/customer-dashboard', { replace: true });
-    } catch (err) {
-      const errKey = mapFirebaseAuthError(err);
-      setErrorMsg(t(errKey) || t('authGenericError'));
     } finally {
       setSubmitting(false);
     }
@@ -198,7 +285,11 @@ export const RegisterPage: React.FC = () => {
           {firebaseUser ? t('completeProfileTitle') : t('createAccount')}
         </h1>
         <p className="login-card__subtitle">
-          {firebaseUser ? t('completeCustomerProfileSubtitle') : t('registerCustomerSubtitle')}
+          {firebaseUser
+            ? t('completeProfileSubtitle')
+            : roleChoice === 'admin'
+            ? t('registerBusinessSubtitle')
+            : t('registerCustomerSubtitle')}
         </p>
 
         {firebaseUser && (
@@ -234,6 +325,31 @@ export const RegisterPage: React.FC = () => {
           </div>
         )}
 
+        <div className="role-tabs" role="tablist">
+          <button
+            type="button"
+            className={`role-tab ${roleChoice === 'admin' ? 'is-active' : ''}`}
+            disabled={isBusy}
+            onClick={() => {
+              setRoleChoice('admin');
+              setErrorMsg('');
+            }}
+          >
+            {t('businessAccount')}
+          </button>
+          <button
+            type="button"
+            className={`role-tab ${roleChoice === 'customer' ? 'is-active' : ''}`}
+            disabled={isBusy}
+            onClick={() => {
+              setRoleChoice('customer');
+              setErrorMsg('');
+            }}
+          >
+            {t('customerAccount')}
+          </button>
+        </div>
+
         {errorMsg && (
           <div className="auth-error-alert" role="alert">
             <span className="material-symbols-rounded" style={{ fontSize: 18 }}>
@@ -243,100 +359,55 @@ export const RegisterPage: React.FC = () => {
           </div>
         )}
 
-        {firebaseUser ? (
-          <form onSubmit={handleCompleteGoogleOnboarding}>
-            <div className="field">
-              <label htmlFor="onboard-username">{t('username')}</label>
-              <input
-                id="onboard-username"
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-                placeholder="customer_name"
-                maxLength={30}
-                disabled={isBusy}
-                required
-              />
-              <span className="muted" style={{ fontSize: 11.5 }}>
-                {t('usernameHint')}
+        <form onSubmit={handleSubmit}>
+          <div className="field">
+            <label htmlFor="reg-fullname">{t('fullName')}</label>
+            <input
+              id="reg-fullname"
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              autoComplete="name"
+              required
+              maxLength={100}
+              disabled={isBusy}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="reg-username">
+              {t('username')}
+              {firebaseUser ? ` (${t('optional')})` : ''}
+            </label>
+            <input
+              id="reg-username"
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(normalizeUsername(e.target.value))}
+              placeholder={roleChoice === 'admin' ? 'owner_name' : 'john_doe'}
+              autoComplete="username"
+              maxLength={30}
+              disabled={isBusy}
+              required={!firebaseUser}
+            />
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              {firebaseUser ? t('usernameOptionalHint') : t('usernameHint')}
+            </span>
+            {accountUsernameFeedback && (
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: accountUsernameFeedback.ok ? 'var(--accent-teal)' : 'var(--accent-coral)',
+                }}
+              >
+                {accountUsernameFeedback.text}
               </span>
-              {usernameFeedback && (
-                <span
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color: usernameFeedback.ok ? 'var(--accent-teal)' : 'var(--accent-coral)',
-                  }}
-                >
-                  {usernameFeedback.text}
-                </span>
-              )}
-            </div>
+            )}
+          </div>
 
-            <div className="field">
-              <label htmlFor="onboard-fullname">{t('fullName')}</label>
-              <input
-                id="onboard-fullname"
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                maxLength={100}
-                disabled={isBusy}
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="onboard-phone">
-                {t('phone')} ({t('optional')})
-              </label>
-              <input
-                id="onboard-phone"
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                maxLength={40}
-                disabled={isBusy}
-              />
-            </div>
-
-            <button type="submit" className="btn btn--primary btn--block" disabled={isBusy}>
-              <span className="material-symbols-rounded">check_circle</span>
-              <span>{submitting ? t('creatingAccount') : t('createCustomerAccount')}</span>
-            </button>
-          </form>
-        ) : (
-          <>
-            <form onSubmit={handleEmailRegister}>
-              <div className="field">
-                <label htmlFor="reg-username">{t('username')}</label>
-                <input
-                  id="reg-username"
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-                  placeholder="john_doe"
-                  autoComplete="username"
-                  maxLength={30}
-                  disabled={isBusy}
-                  required
-                />
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  {t('usernameHint')}
-                </span>
-                {usernameFeedback && (
-                  <span
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: usernameFeedback.ok ? 'var(--accent-teal)' : 'var(--accent-coral)',
-                    }}
-                  >
-                    {usernameFeedback.text}
-                  </span>
-                )}
-              </div>
-
+          {!firebaseUser && (
+            <>
               <div className="field">
                 <label htmlFor="reg-email">{t('email')}</label>
                 <input
@@ -349,21 +420,6 @@ export const RegisterPage: React.FC = () => {
                   maxLength={200}
                   disabled={isBusy}
                   required
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="reg-fullname">
-                  {t('fullName')} ({t('optional')})
-                </label>
-                <input
-                  id="reg-fullname"
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  autoComplete="name"
-                  maxLength={100}
-                  disabled={isBusy}
                 />
               </div>
 
@@ -418,13 +474,110 @@ export const RegisterPage: React.FC = () => {
                   </button>
                 </div>
               </div>
+            </>
+          )}
 
-              <button type="submit" className="btn btn--primary btn--block" disabled={isBusy}>
-                <span className="material-symbols-rounded">person_add</span>
-                <span>{submitting ? t('creatingAccount') : t('createCustomerAccount')}</span>
-              </button>
-            </form>
+          {roleChoice === 'admin' ? (
+            <>
+              <div className="field">
+                <label htmlFor="reg-business-name">{t('businessName')}</label>
+                <input
+                  id="reg-business-name"
+                  type="text"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  required
+                  maxLength={100}
+                  disabled={isBusy}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="reg-company-username">{t('companyUsername')}</label>
+                <input
+                  id="reg-company-username"
+                  type="text"
+                  value={companyUsername}
+                  onChange={(e) => setCompanyUsername(normalizeCompanyUsername(e.target.value))}
+                  placeholder="WL"
+                  maxLength={3}
+                  required
+                  disabled={isBusy}
+                  style={{ textTransform: 'uppercase', letterSpacing: '0.08em' }}
+                />
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  {t('companyUsernameHint')}
+                </span>
+                {companyFeedback && (
+                  <span
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: companyFeedback.ok ? 'var(--accent-teal)' : 'var(--accent-coral)',
+                    }}
+                  >
+                    {companyFeedback.text}
+                  </span>
+                )}
+              </div>
+              <div className="field">
+                <label>{t('businessMode')}</label>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={businessMode === 'queue' ? 'is-active' : ''}
+                    style={{ flex: 1 }}
+                    disabled={isBusy}
+                    onClick={() => setBusinessMode('queue')}
+                  >
+                    {t('queueModeOption')}
+                  </button>
+                  <button
+                    type="button"
+                    className={businessMode === 'orders' ? 'is-active' : ''}
+                    style={{ flex: 1 }}
+                    disabled
+                    title={t('ordersModeOption')}
+                  >
+                    {t('ordersModeOption')}
+                  </button>
+                </div>
+                <span className="muted" style={{ fontSize: 11.5 }}>
+                  {t('businessModePermanentHint')}
+                </span>
+              </div>
+            </>
+          ) : (
+            <div className="field">
+              <label htmlFor="reg-phone">
+                {t('phone')} ({t('optional')})
+              </label>
+              <input
+                id="reg-phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                maxLength={40}
+                disabled={isBusy}
+              />
+            </div>
+          )}
 
+          <button type="submit" className="btn btn--primary btn--block" disabled={isBusy}>
+            <span className="material-symbols-rounded">
+              {firebaseUser ? 'check_circle' : 'person_add'}
+            </span>
+            <span>
+              {submitting
+                ? t('creatingAccount')
+                : roleChoice === 'admin'
+                ? t('createBusinessAccount')
+                : t('createCustomerAccount')}
+            </span>
+          </button>
+        </form>
+
+        {!firebaseUser && (
+          <>
             <div className="auth-divider">
               <span>{t('or')}</span>
             </div>
@@ -437,19 +590,19 @@ export const RegisterPage: React.FC = () => {
                 onClick={handleGoogleSignUp}
               >
                 <GoogleMark size={15} />
-                <span>{googleSubmitting ? t('signingInWithGoogle') : t('continueWithGoogle')}</span>
+                <span>
+                  {googleSubmitting ? t('signingInWithGoogle') : t('continueWithGoogle')}
+                </span>
               </button>
             </div>
-          </>
-        )}
 
-        {!firebaseUser && (
-          <div className="login-hint">
-            <span>{t('alreadyHaveAccount')} </span>
-            <Link to="/login" style={{ color: 'var(--accent-teal)', fontWeight: 600 }}>
-              {t('signIn')}
-            </Link>
-          </div>
+            <div className="login-hint">
+              <span>{t('alreadyHaveAccount')} </span>
+              <Link to="/login" style={{ color: 'var(--accent-teal)', fontWeight: 600 }}>
+                {t('signIn')}
+              </Link>
+            </div>
+          </>
         )}
 
         <div className="flex-between" style={{ marginTop: 22 }}>
