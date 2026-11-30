@@ -103,8 +103,9 @@ export const SettingsPage: React.FC = () => {
     if (!firebaseUser) return;
     const res = await registerWebPushToken(firebaseUser.uid);
     if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
-    else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
-    else if (res.status === 'missing_vapid') toast(t('pushNotConfiguredVapid'), 'info', 4500);
+    else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
+      toast(t('browserNotificationsEnabled'), 'success', 4500);
+    } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
     else toast(t('pushNotificationsUnsupported'), 'warning');
   };
 

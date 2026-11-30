@@ -5,12 +5,14 @@ import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../components/ui/ToastProvider';
 import { useDialog } from '../components/ui/DialogProvider';
+import { NotificationsDrawer } from '../components/common/NotificationsDrawer';
 import { QrScannerModal } from '../components/qr/QrScannerModal';
 import {
   listBranches,
   listBusinesses,
   listQueues,
 } from '../services/businessService';
+import { markNotificationAlerted } from '../services/notificationService';
 import {
   cancelTicket,
   createTicket,
@@ -29,7 +31,7 @@ import type {
 } from '../types/models';
 
 export const JoinQueuePage: React.FC = () => {
-  const { firebaseUser, profile, loading } = useAuth();
+  const { firebaseUser, profile, customerNotifications, loading } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -38,6 +40,7 @@ export const JoinQueuePage: React.FC = () => {
 
   const [lookupValue, setLookupValue] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [bizSearch, setBizSearch] = useState('');
@@ -135,6 +138,7 @@ export const JoinQueuePage: React.FC = () => {
         customerId: firebaseUser.uid,
         customerName: profile?.fullName || firebaseUser.displayName || 'Customer',
       });
+      markNotificationAlerted(`ticket_created_${ticket.id}`);
       toast(t('ticketCreated'), 'success');
       setCreatedPosition(Math.max(1, waitingBefore + 1));
       setCreatedTicket(ticket);
@@ -196,6 +200,18 @@ export const JoinQueuePage: React.FC = () => {
         </Link>
         <h1 style={{ fontSize: 19 }}>{t('joinBook')}</h1>
         <div className="header-controls">
+          {firebaseUser && (
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ position: 'relative' }}
+              onClick={() => setNotifOpen(true)}
+              aria-label={t('notifications')}
+            >
+              <span className="material-symbols-rounded">notifications</span>
+              {customerNotifications.some((n) => !n.read) && <span className="notif-badge" />}
+            </button>
+          )}
           <button type="button" className="icon-btn" onClick={toggleTheme} aria-label={t('theme')}>
             <span className="material-symbols-rounded">
               {theme === 'dark' ? 'dark_mode' : 'light_mode'}
@@ -446,6 +462,14 @@ export const JoinQueuePage: React.FC = () => {
           openFoundTicket(found);
         }}
         onError={(msg) => toast(msg, 'error')}
+      />
+
+      <NotificationsDrawer
+        open={notifOpen}
+        onClose={() => setNotifOpen(false)}
+        notifications={customerNotifications}
+        userId={firebaseUser?.uid}
+        canMarkRead={Boolean(firebaseUser)}
       />
     </main>
   );

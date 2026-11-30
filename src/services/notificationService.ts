@@ -16,8 +16,64 @@ import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import type { NotificationRecord, NotificationType, UserTicketRef } from '../types/models';
 import { DICT, type Lang } from '../i18n/translations';
 
+const recentAlertKeys = new Map<string, number>();
+
 export function deterministicNotificationId(ticketId: string, type: NotificationType): string {
   return `${ticketId}_${type}`;
+}
+
+export function notificationVersionKey(n: Pick<NotificationRecord, 'businessId' | 'id'>): string {
+  return `${n.businessId}_${n.id}`;
+}
+
+export function markNotificationAlerted(key: string): void {
+  const now = Date.now();
+  recentAlertKeys.set(key, now);
+  if (recentAlertKeys.size > 200) {
+    for (const [k, ts] of recentAlertKeys) {
+      if (now - ts > 60_000) recentAlertKeys.delete(k);
+    }
+  }
+}
+
+export function wasNotificationRecentlyAlerted(key: string, windowMs = 15_000): boolean {
+  const ts = recentAlertKeys.get(key);
+  if (!ts) return false;
+  if (Date.now() - ts > windowMs) {
+    recentAlertKeys.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function extractNewlyArrivedNotifications(
+  prevVersions: Map<string, number>,
+  incoming: NotificationRecord[],
+  options: { initialized: boolean; minFreshTimestamp?: number }
+): { fresh: NotificationRecord[]; nextVersions: Map<string, number> } {
+  const nextVersions = new Map(prevVersions);
+  const fresh: NotificationRecord[] = [];
+  const minTs = options.minFreshTimestamp ?? 0;
+
+  for (const n of incoming) {
+    const key = notificationVersionKey(n);
+    const prevTs = prevVersions.get(key);
+    nextVersions.set(key, n.timestamp);
+
+    if (!options.initialized || n.read) continue;
+
+    if (prevTs === undefined) {
+      if (n.timestamp >= minTs) {
+        fresh.push(n);
+      }
+    } else if (n.timestamp > prevTs) {
+      fresh.push(n);
+    }
+  }
+
+  // Return chronological order (oldest new alert first) for natural toast sequencing
+  fresh.sort((a, b) => a.timestamp - b.timestamp);
+  return { fresh, nextVersions };
 }
 
 export async function createOrDedupeNotification(params: {
@@ -30,6 +86,8 @@ export async function createOrDedupeNotification(params: {
   queueName?: string;
   ticketNumber?: string;
   allowRecallUpdate?: boolean;
+  allowRepeat?: boolean;
+  retriggerIfOlderThan?: number;
 }): Promise<void> {
   const notifId = deterministicNotificationId(params.ticketId, params.type);
   const path = `businesses/${params.businessId}/notifications/${notifId}`;
@@ -38,14 +96,26 @@ export async function createOrDedupeNotification(params: {
   try {
     const existing = await getDoc(ref);
     if (existing.exists()) {
-      if (params.type === 'recalled' && params.allowRecallUpdate) {
-        await updateDoc(ref, {
+      const existingData = existing.data() as Partial<NotificationRecord>;
+      const existingTs = typeof existingData.timestamp === 'number' ? existingData.timestamp : 0;
+      const shouldRetrigger =
+        (params.type === 'recalled' && Boolean(params.allowRecallUpdate)) ||
+        Boolean(params.allowRepeat) ||
+        (typeof params.retriggerIfOlderThan === 'number' && existingTs < params.retriggerIfOlderThan);
+
+      if (shouldRetrigger) {
+        const updatePayload: Record<string, unknown> = {
           timestamp: Date.now(),
           read: false,
+          pushSent: false,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (typeof params.position === 'number') updatePayload.position = params.position;
+        if (typeof params.window === 'string') updatePayload.window = params.window.trim().slice(0, 20);
+        if (params.queueName) updatePayload.queueName = params.queueName.trim().slice(0, 100);
+        await updateDoc(ref, updatePayload);
       }
-      return; // Deduplicated: already notified for this event
+      return; // Deduplicated or re-triggered cleanly
     }
 
     const payload: Record<string, unknown> = {
@@ -95,6 +165,55 @@ export function subscribeTicketNotifications(
       onError?.(error);
     }
   );
+}
+
+export function subscribeCustomerNotifications(
+  customerId: string,
+  ticketRefs: UserTicketRef[],
+  cb: (notifications: NotificationRecord[]) => void,
+  onError?: (error: unknown) => void
+): Unsubscribe {
+  const businessIds = Array.from(new Set(ticketRefs.map((r) => r.businessId))).sort();
+  if (!customerId || !businessIds.length) {
+    cb([]);
+    return () => undefined;
+  }
+
+  const byBusiness = new Map<string, NotificationRecord[]>();
+  const emit = () => {
+    const merged: NotificationRecord[] = [];
+    for (const rows of byBusiness.values()) {
+      merged.push(...rows);
+    }
+    merged.sort((a, b) => b.timestamp - a.timestamp);
+    cb(merged);
+  };
+
+  const unsubs = businessIds.map((businessId) => {
+    const path = `businesses/${businessId}/notifications`;
+    const q = query(
+      collection(db, 'businesses', businessId, 'notifications'),
+      where('customerId', '==', customerId)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        byBusiness.set(
+          businessId,
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NotificationRecord, 'id'>) }))
+        );
+        emit();
+      },
+      (error) => {
+        console.warn(`Firestore customer notification listener warning at ${path}:`, error);
+        onError?.(error);
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export async function listTicketNotifications(
@@ -170,6 +289,16 @@ export async function markAllNotificationsRead(notifications: NotificationRecord
   }
 }
 
+export function getNotificationToastType(type: NotificationType): 'info' | 'success' | 'warning' {
+  if (type === 'called' || type === 'recalled' || type === 'completed' || type === 'queueResumed') {
+    return 'success';
+  }
+  if (type === 'twoAhead' || type === 'oneAhead' || type === 'skipped' || type === 'cancelled' || type === 'queuePaused') {
+    return 'warning';
+  }
+  return 'info';
+}
+
 export function describeNotification(
   n: NotificationRecord,
   lang: Lang
@@ -177,9 +306,8 @@ export function describeNotification(
   const dict = DICT[lang] || DICT.en;
   const key = `notif_${n.type}`;
   let message = dict[key] || DICT.en[key] || n.type;
-  if (typeof n.position === 'number') {
-    message = message.replace('{position}', String(n.position));
-  }
+  const posValue = typeof n.position === 'number' ? n.position : 1;
+  message = message.replace('{position}', String(posValue));
   if (n.window) {
     const windowWord = dict.window || 'Window';
     message = `${message} (${windowWord} ${n.window})`;

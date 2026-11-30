@@ -19,7 +19,11 @@ import {
   subscribeTicket,
   subscribeTicketCodeIndex,
 } from '../services/queueService';
-import { subscribeTicketNotifications } from '../services/notificationService';
+import { showBrowserNotification } from '../services/messagingService';
+import {
+  subscribeTicketNotifications,
+  wasNotificationRecentlyAlerted,
+} from '../services/notificationService';
 import { buildTicketQrPayload } from '../utils/qrPayload';
 import { estimateWaitMinutes, formatDateTime } from '../utils/format';
 import { playChime } from '../utils/sound';
@@ -35,7 +39,7 @@ import type {
 } from '../types/models';
 
 export const TicketStatusPage: React.FC = () => {
-  const { firebaseUser, profile } = useAuth();
+  const { firebaseUser, profile, privateInfo, customerNotifications } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -58,11 +62,12 @@ export const TicketStatusPage: React.FC = () => {
   const [branch, setBranch] = useState<Branch | null>(null);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [queueTickets, setQueueTickets] = useState<Ticket[]>([]);
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [ticketNotifications, setTicketNotifications] = useState<NotificationRecord[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [loadingTicket, setLoadingTicket] = useState(Boolean(ticketIdParam && bizIdParam));
 
   const prevStatusRef = useRef<string | null>(null);
+  const prevQueueStatusRef = useRef<string | null>(null);
 
   // Persist temporary ticket session for unauthenticated guests
   useEffect(() => {
@@ -82,6 +87,7 @@ export const TicketStatusPage: React.FC = () => {
   useEffect(() => {
     if (!canReadFullTicket || !bizIdParam || !ticketIdParam) {
       setTicket(null);
+      setTicketNotifications([]);
       return;
     }
 
@@ -119,7 +125,7 @@ export const TicketStatusPage: React.FC = () => {
           unsubNotifs = subscribeTicketNotifications(
             bizIdParam,
             tk.id,
-            setNotifications,
+            setTicketNotifications,
             profile?.role === 'admin' ? undefined : firebaseUser?.uid
           );
         }
@@ -161,19 +167,117 @@ export const TicketStatusPage: React.FC = () => {
   const effectiveWindow = ticket?.window || ticketCodeDoc?.window || '';
   const effectiveNumber = ticket?.number || ticketCodeDoc?.code || codeParam || '';
   const effectiveJoinedAt = ticket?.joinedAt || ticketCodeDoc?.joinedAt || Date.now();
+  const effectiveTicketId = ticket?.id || ticketCodeDoc?.ticketId || ticketIdParam;
+  const effectiveBizId = ticket?.businessId || ticketCodeDoc?.businessId || bizIdParam;
 
+  const notifications =
+    ticketNotifications.length > 0
+      ? ticketNotifications
+      : customerNotifications.filter((n) => n.ticketId === effectiveTicketId);
+
+  // Real-time status transition alerts (covers guest/unauthenticated ticket-code sessions cleanly,
+  // while deduplicating against AuthContext's Firestore notification alerts for signed-in customers)
   useEffect(() => {
     if (!effectiveStatus) return;
-    if (prevStatusRef.current && prevStatusRef.current !== 'called' && effectiveStatus === 'called') {
-      toast(`${t('youAreBeingCalled')} ${effectiveWindow ? `${t('window')} ${effectiveWindow}` : ''}`, 'success');
-      playChime();
-    }
+    const prev = prevStatusRef.current;
     prevStatusRef.current = effectiveStatus;
-  }, [effectiveStatus, effectiveWindow, t, toast]);
+    if (!prev || prev === effectiveStatus) return;
+
+    const soundAllowed = profile?.role === 'customer' ? privateInfo?.soundEnabled !== false : true;
+    const alertsAllowed = profile?.role === 'customer' ? privateInfo?.notificationsEnabled !== false : true;
+    if (!alertsAllowed) return;
+
+    const targetUrl = `/ticket-status?ticket=${encodeURIComponent(effectiveTicketId)}&biz=${encodeURIComponent(
+      effectiveBizId
+    )}${effectiveNumber ? `&code=${encodeURIComponent(effectiveNumber)}` : ''}`;
+
+    if (effectiveStatus === 'called') {
+      const dedupeKey = `${effectiveBizId}_${effectiveTicketId}_called`;
+      if (wasNotificationRecentlyAlerted(dedupeKey)) return;
+      const msg = `${t('youAreBeingCalled')} ${effectiveWindow ? `${t('window')} ${effectiveWindow}` : ''}`.trim();
+      toast(msg, 'success', 4800);
+      if (soundAllowed) playChime();
+      showBrowserNotification({
+        title: effectiveNumber ? `${t('appName')} · ${effectiveNumber}` : t('appName'),
+        body: msg,
+        tag: `${dedupeKey}_${Date.now()}`,
+        url: targetUrl,
+      }).catch(() => undefined);
+    } else if (effectiveStatus === 'waiting' && (prev === 'called' || prev === 'serving')) {
+      const dedupeKey = `${effectiveBizId}_${effectiveTicketId}_skipped`;
+      if (wasNotificationRecentlyAlerted(dedupeKey)) return;
+      const msg = t('notif_skipped');
+      toast(msg, 'warning', 4500);
+      showBrowserNotification({
+        title: effectiveNumber ? `${t('appName')} · ${effectiveNumber}` : t('appName'),
+        body: msg,
+        tag: `${dedupeKey}_${Date.now()}`,
+        url: targetUrl,
+      }).catch(() => undefined);
+    } else if (effectiveStatus === 'completed') {
+      const dedupeKey = `${effectiveBizId}_${effectiveTicketId}_completed`;
+      if (wasNotificationRecentlyAlerted(dedupeKey)) return;
+      const msg = t('notif_completed');
+      toast(msg, 'success', 4500);
+      showBrowserNotification({
+        title: effectiveNumber ? `${t('appName')} · ${effectiveNumber}` : t('appName'),
+        body: msg,
+        tag: `${dedupeKey}`,
+        url: targetUrl,
+      }).catch(() => undefined);
+    } else if (effectiveStatus === 'cancelled') {
+      const dedupeKey = `${effectiveBizId}_${effectiveTicketId}_cancelled`;
+      if (wasNotificationRecentlyAlerted(dedupeKey)) return;
+      const msg = t('notif_cancelled');
+      toast(msg, 'warning', 4500);
+      showBrowserNotification({
+        title: effectiveNumber ? `${t('appName')} · ${effectiveNumber}` : t('appName'),
+        body: msg,
+        tag: `${dedupeKey}`,
+        url: targetUrl,
+      }).catch(() => undefined);
+    }
+  }, [
+    effectiveStatus,
+    effectiveWindow,
+    effectiveNumber,
+    effectiveTicketId,
+    effectiveBizId,
+    profile?.role,
+    privateInfo?.soundEnabled,
+    privateInfo?.notificationsEnabled,
+    t,
+    toast,
+  ]);
+
+  // Queue pause/resume alert for guests watching a waiting ticket via ticket code
+  useEffect(() => {
+    const qStatus = publicDisplay?.status;
+    if (!qStatus) return;
+    const prev = prevQueueStatusRef.current;
+    prevQueueStatusRef.current = qStatus;
+    if (!prev || prev === qStatus || effectiveStatus !== 'waiting') return;
+
+    const notifType = qStatus === 'paused' ? 'queuePaused' : 'queueResumed';
+    const dedupeKey = `${effectiveBizId}_${effectiveTicketId}_${notifType}`;
+    if (wasNotificationRecentlyAlerted(dedupeKey)) return;
+
+    const msg = t(qStatus === 'paused' ? 'notif_queuePaused' : 'notif_queueResumed');
+    toast(msg, qStatus === 'paused' ? 'warning' : 'success', 4500);
+    showBrowserNotification({
+      title: effectiveNumber ? `${t('appName')} · ${effectiveNumber}` : t('appName'),
+      body: msg,
+      tag: `${dedupeKey}_${Date.now()}`,
+      url: `/ticket-status?ticket=${encodeURIComponent(effectiveTicketId)}&biz=${encodeURIComponent(
+        effectiveBizId
+      )}${effectiveNumber ? `&code=${encodeURIComponent(effectiveNumber)}` : ''}`,
+    }).catch(() => undefined);
+  }, [publicDisplay?.status, effectiveStatus, effectiveBizId, effectiveTicketId, effectiveNumber, t, toast]);
 
   const openFoundTicket = useCallback(
     (found: TicketCodeIndex) => {
       prevStatusRef.current = null;
+      prevQueueStatusRef.current = null;
       if (!firebaseUser) {
         startTicketSession(found.ticketId, found.businessId, found.code);
       }
@@ -250,7 +354,16 @@ export const TicketStatusPage: React.FC = () => {
 
   const serving = sortActiveTickets(queueTickets)[0];
   const servingNumber = serving?.number || publicDisplay?.servingNumber || t('none');
-  const pos = ticket && queueTickets.length ? positionInQueue(queueTickets, ticket.id) : 0;
+  let pos = ticket && queueTickets.length ? positionInQueue(queueTickets, ticket.id) : 0;
+  if (effectiveStatus === 'waiting' && pos === 0 && notifications.length > 0) {
+    const latestSkippedTs = notifications.find((n) => n.type === 'skipped')?.timestamp || 0;
+    const oneAhead = notifications.find((n) => n.type === 'oneAhead' && n.timestamp > latestSkippedTs);
+    const twoAhead = notifications.find((n) => n.type === 'twoAhead' && n.timestamp > latestSkippedTs);
+    const created = notifications.find((n) => n.type === 'created' && n.timestamp > latestSkippedTs);
+    if (oneAhead) pos = 1;
+    else if (twoAhead) pos = 2;
+    else if (created && typeof created.position === 'number' && created.position > 0) pos = created.position;
+  }
   const eta = pos > 0 ? estimateWaitMinutes(pos, queue?.avgServiceMin || 5) : null;
   const qrPayload = effectiveNumber ? buildTicketQrPayload(effectiveNumber) : '';
   const unreadCount = notifications.filter((n) => !n.read).length;

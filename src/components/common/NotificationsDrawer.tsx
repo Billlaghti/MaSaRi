@@ -5,7 +5,10 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../../services/notificationService';
-import { registerWebPushToken } from '../../services/messagingService';
+import {
+  getBrowserNotificationPermission,
+  registerWebPushToken,
+} from '../../services/messagingService';
 import { useToast } from '../ui/ToastProvider';
 import type { NotificationRecord } from '../../types/models';
 
@@ -29,6 +32,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const { lang, t } = useI18n();
   const { toast } = useToast();
   const [enablingPush, setEnablingPush] = useState(false);
+  const [permState, setPermState] = useState(() => getBrowserNotificationPermission());
 
   if (!open) return null;
 
@@ -49,12 +53,13 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
     setEnablingPush(true);
     try {
       const res = await registerWebPushToken(userId);
+      setPermState(getBrowserNotificationPermission());
       if (res.status === 'enabled') {
         toast(t('pushNotificationsEnabled'), 'success');
+      } else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
+        toast(t('browserNotificationsEnabled'), 'success', 4500);
       } else if (res.status === 'denied') {
         toast(t('pushNotificationsBlocked'), 'warning');
-      } else if (res.status === 'missing_vapid') {
-        toast(t('pushNotConfiguredVapid'), 'info', 4500);
       } else {
         toast(t('pushNotificationsUnsupported'), 'warning');
       }
@@ -62,6 +67,8 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
       setEnablingPush(false);
     }
   };
+
+  const isGranted = permState === 'granted';
 
   return (
     <div
@@ -96,7 +103,9 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
               <span className="material-symbols-rounded" style={{ fontSize: 16 }}>
                 notifications_active
               </span>
-              <span>{t('enablePushNotifications')}</span>
+              <span>
+                {isGranted ? t('browserNotificationsActive') : t('enablePushNotifications')}
+              </span>
             </button>
           </div>
         )}

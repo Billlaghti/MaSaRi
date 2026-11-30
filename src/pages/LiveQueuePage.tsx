@@ -359,7 +359,7 @@ export const LiveQueuePage: React.FC = () => {
                         type="button"
                         className={`icon-btn icon-btn--priority ${tk.priority ? 'is-active' : ''}`}
                         title={t('priority')}
-                        onClick={() => setTicketPriority(business.id, tk.id, !tk.priority)}
+                        onClick={() => setTicketPriority(business.id, tk.id, !tk.priority, tk.queueId)}
                       >
                         <span className="material-symbols-rounded">bolt</span>
                       </button>

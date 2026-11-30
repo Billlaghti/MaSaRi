@@ -9,8 +9,10 @@ import { NotificationsDrawer } from '../components/common/NotificationsDrawer';
 import { EmailVerificationBanner } from '../components/common/EmailVerificationBanner';
 import { updateCustomerContact } from '../services/authService';
 import { getBusiness, listBranches, listQueues } from '../services/businessService';
-import { registerWebPushToken } from '../services/messagingService';
-import { listCustomerNotifications } from '../services/notificationService';
+import {
+  getBrowserNotificationPermission,
+  registerWebPushToken,
+} from '../services/messagingService';
 import {
   cancelTicket,
   getTicket,
@@ -19,7 +21,7 @@ import {
   subscribeTicket,
 } from '../services/queueService';
 import { estimateWaitMinutes, formatDateTime } from '../utils/format';
-import type { NotificationRecord, Ticket, UserTicketRef } from '../types/models';
+import type { Ticket, UserTicketRef } from '../types/models';
 
 interface DetailedTicket {
   ticket: Ticket;
@@ -30,7 +32,15 @@ interface DetailedTicket {
 }
 
 export const CustomerDashboardPage: React.FC = () => {
-  const { firebaseUser, profile, privateInfo, emailVerified, refreshProfile, signOut } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    privateInfo,
+    customerNotifications,
+    emailVerified,
+    refreshProfile,
+    signOut,
+  } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -41,8 +51,8 @@ export const CustomerDashboardPage: React.FC = () => {
   const [detailed, setDetailed] = useState<DetailedTicket[]>([]);
   const [loadingTickets, setLoadingTickets] = useState(true);
   const [activePosition, setActivePosition] = useState<number>(0);
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [browserPerm, setBrowserPerm] = useState(() => getBrowserNotificationPermission());
 
   const loadTicketDetails = useCallback(
     async (refs: UserTicketRef[]) => {
@@ -106,19 +116,6 @@ export const CustomerDashboardPage: React.FC = () => {
     [lang]
   );
 
-  const loadNotifications = useCallback(async () => {
-    if (!firebaseUser || !ticketRefs.length) {
-      setNotifications([]);
-      return;
-    }
-    try {
-      const items = await listCustomerNotifications(firebaseUser.uid, ticketRefs);
-      setNotifications(items);
-    } catch (err) {
-      console.warn('Unable to load customer notifications:', err);
-    }
-  }, [firebaseUser, ticketRefs]);
-
   useEffect(() => {
     if (!firebaseUser) return;
     return subscribeCustomerTicketRefs(firebaseUser.uid, (refs) => {
@@ -127,9 +124,11 @@ export const CustomerDashboardPage: React.FC = () => {
     });
   }, [firebaseUser, loadTicketDetails]);
 
+  const latestNotifTimestamp = customerNotifications[0]?.timestamp || 0;
   useEffect(() => {
-    loadNotifications();
-  }, [loadNotifications]);
+    if (!latestNotifTimestamp || !ticketRefs.length) return;
+    loadTicketDetails(ticketRefs);
+  }, [latestNotifTimestamp, ticketRefs, loadTicketDetails]);
 
   const currentActive = detailed.find((d) =>
     ['waiting', 'called', 'serving'].includes(d.ticket.status)
@@ -151,7 +150,6 @@ export const CustomerDashboardPage: React.FC = () => {
       (updatedSelf) => {
         if (updatedSelf && updatedSelf.status !== currentActiveStatus) {
           loadTicketDetails(ticketRefs);
-          loadNotifications();
         }
       },
       () => undefined
@@ -178,7 +176,6 @@ export const CustomerDashboardPage: React.FC = () => {
     currentActiveStatus,
     ticketRefs,
     loadTicketDetails,
-    loadNotifications,
   ]);
 
   const handleEditPhone = async () => {
@@ -195,12 +192,24 @@ export const CustomerDashboardPage: React.FC = () => {
     toast(t('savedSuccessfully'), 'success');
   };
 
+  const handleTogglePreference = async (
+    field: 'notificationsEnabled' | 'soundEnabled',
+    nextValue: boolean
+  ) => {
+    if (!firebaseUser) return;
+    await updateCustomerContact(firebaseUser.uid, { [field]: nextValue });
+    await refreshProfile();
+    toast(t('savedSuccessfully'), 'success');
+  };
+
   const handleEnablePush = async () => {
     if (!firebaseUser) return;
     const res = await registerWebPushToken(firebaseUser.uid);
+    setBrowserPerm(getBrowserNotificationPermission());
     if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
-    else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
-    else if (res.status === 'missing_vapid') toast(t('pushNotConfiguredVapid'), 'info', 4500);
+    else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
+      toast(t('browserNotificationsEnabled'), 'success', 4500);
+    } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
     else toast(t('pushNotificationsUnsupported'), 'warning');
   };
 
@@ -216,7 +225,6 @@ export const CustomerDashboardPage: React.FC = () => {
       await cancelTicket(currentActive.ticket.businessId, currentActive.ticket, false);
       toast(t('ticketCancelled'), 'success');
       await loadTicketDetails(ticketRefs);
-      await loadNotifications();
     } catch (err) {
       console.error('Unable to cancel ticket:', err);
       toast(t('unableToCancelTicket') || 'Unable to cancel ticket', 'error');
@@ -228,9 +236,11 @@ export const CustomerDashboardPage: React.FC = () => {
     navigate('/login', { replace: true });
   };
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
+  const unreadCount = customerNotifications.filter((n) => !n.read).length;
   const finishedStatuses = new Set(['completed', 'cancelled']);
   const finishedList = detailed.filter((d) => finishedStatuses.has(d.ticket.status));
+  const notifEnabled = privateInfo?.notificationsEnabled !== false;
+  const soundEnabled = privateInfo?.soundEnabled !== false;
 
   return (
     <main className="app-main" style={{ paddingTop: 24, maxWidth: 680 }}>
@@ -303,10 +313,45 @@ export const CustomerDashboardPage: React.FC = () => {
           </div>
         </div>
         <div className="option-row">
-          <span>{t('enablePushNotifications')}</span>
+          <span>{t('notificationsToggleLabel')}</span>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={notifEnabled}
+              onChange={(e) => handleTogglePreference('notificationsEnabled', e.target.checked)}
+            />
+            <span className="toggle-switch__track" />
+          </label>
+        </div>
+        <div className="option-row">
+          <span>{t('soundAlerts')}</span>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={soundEnabled}
+              onChange={(e) => handleTogglePreference('soundEnabled', e.target.checked)}
+            />
+            <span className="toggle-switch__track" />
+          </label>
+        </div>
+        <div className="option-row">
+          <div>
+            <div>{t('enablePushNotifications')}</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              {browserPerm === 'granted'
+                ? t('notificationsPermissionGranted')
+                : browserPerm === 'denied'
+                ? t('notificationsPermissionDenied')
+                : browserPerm === 'unsupported'
+                ? t('pushNotificationsUnsupported')
+                : t('notificationsPermissionDefault')}
+            </div>
+          </div>
           <button type="button" className="btn btn--secondary btn--sm" onClick={handleEnablePush}>
             <span className="material-symbols-rounded" style={{ fontSize: 16 }}>notifications_active</span>
-            <span>{t('enablePushNotifications')}</span>
+            <span>
+              {browserPerm === 'granted' ? t('browserNotificationsActive') : t('enablePushNotifications')}
+            </span>
           </button>
         </div>
       </div>
@@ -479,10 +524,9 @@ export const CustomerDashboardPage: React.FC = () => {
       <NotificationsDrawer
         open={notifOpen}
         onClose={() => setNotifOpen(false)}
-        notifications={notifications}
+        notifications={customerNotifications}
         userId={firebaseUser?.uid}
         canMarkRead
-        onChanged={loadNotifications}
       />
     </main>
   );

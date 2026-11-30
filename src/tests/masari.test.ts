@@ -17,7 +17,12 @@ import {
 import {
   describeNotification,
   deterministicNotificationId,
+  extractNewlyArrivedNotifications,
+  getNotificationToastType,
+  markNotificationAlerted,
+  wasNotificationRecentlyAlerted,
 } from '../services/notificationService';
+import { getBrowserNotificationPermission } from '../services/messagingService';
 import { estimateWaitMinutes } from '../utils/format';
 import {
   isValidEmailFormat,
@@ -27,7 +32,7 @@ import {
   validateBusinessRegistrationInput,
   validateRegistrationInput,
 } from '../services/authService';
-import type { NotificationRecord, Ticket } from '../types/models';
+import type { NotificationRecord, NotificationType, Ticket } from '../types/models';
 
 describe('MaSaRi QR payload helpers', () => {
   it('encodes and parses valid ticket QR payloads', () => {
@@ -241,31 +246,136 @@ describe('Queue ticket sorting, stats, and positioning', () => {
   });
 });
 
-describe('Notifications deduplication & localization', () => {
+describe('Notifications deduplication, real-time detection & localization', () => {
   it('builds deterministic event IDs per ticket and type', () => {
     expect(deterministicNotificationId('tk_abc', 'called')).toBe('tk_abc_called');
     expect(deterministicNotificationId('tk_abc', 'oneAhead')).toBe('tk_abc_oneAhead');
   });
 
-  it('formats bilingual notification copy with counter window', () => {
-    const rec: NotificationRecord = {
-      id: 'tk_abc_called',
+  it('formats bilingual notification copy across all 10 MaSaRi notification types', () => {
+    const allTypes: NotificationType[] = [
+      'created',
+      'twoAhead',
+      'oneAhead',
+      'called',
+      'skipped',
+      'recalled',
+      'cancelled',
+      'completed',
+      'queuePaused',
+      'queueResumed',
+    ];
+
+    for (const type of allTypes) {
+      const rec: NotificationRecord = {
+        id: `tk_abc_${type}`,
+        businessId: 'biz_1',
+        ticketId: 'tk_abc',
+        type,
+        position: type === 'created' ? 4 : undefined,
+        window: type === 'called' || type === 'recalled' ? '4' : undefined,
+        read: false,
+        pushSent: false,
+        timestamp: Date.now(),
+      };
+
+      const en = describeNotification(rec, 'en');
+      const ar = describeNotification(rec, 'ar');
+      expect(en.title).toBe('MaSaRi');
+      expect(ar.title).toBe('مَسَاري');
+      expect(en.message.length).toBeGreaterThan(5);
+      expect(ar.message.length).toBeGreaterThan(5);
+      expect(en.message).not.toContain('{position}');
+      expect(ar.message).not.toContain('{position}');
+      if (rec.window) {
+        expect(en.message).toContain('(Window 4)');
+        expect(ar.message).toContain('(الشباك 4)');
+      }
+    }
+  });
+
+  it('detects new and re-triggered notifications without spamming historical records on initial load', () => {
+    const oldNotif: NotificationRecord = {
+      id: 'tk_1_created',
       businessId: 'biz_1',
-      ticketId: 'tk_abc',
-      type: 'called',
-      window: '4',
+      ticketId: 'tk_1',
+      type: 'created',
       read: false,
       pushSent: false,
-      timestamp: Date.now(),
+      timestamp: 1000,
+    };
+    const recalledNotif: NotificationRecord = {
+      id: 'tk_1_recalled',
+      businessId: 'biz_1',
+      ticketId: 'tk_1',
+      type: 'recalled',
+      window: '2',
+      read: false,
+      pushSent: false,
+      timestamp: 2000,
     };
 
-    const en = describeNotification(rec, 'en');
-    expect(en.title).toBe('MaSaRi');
-    expect(en.message).toContain('(Window 4)');
+    // Initial mount suppresses old unread items while recording seen versions
+    const initial = extractNewlyArrivedNotifications(new Map(), [oldNotif, recalledNotif], {
+      initialized: false,
+      minFreshTimestamp: 2500,
+    });
+    expect(initial.fresh).toHaveLength(0);
+    expect(initial.nextVersions.get('biz_1_tk_1_recalled')).toBe(2000);
 
-    const ar = describeNotification(rec, 'ar');
-    expect(ar.title).toBe('مَسَاري');
-    expect(ar.message).toContain('(الشباك 4)');
+    // Subsequent re-trigger (timestamp bumped on recall) + brand-new notification from another business
+    const recalledAgain: NotificationRecord = { ...recalledNotif, timestamp: 3500 };
+    const newBizAlert: NotificationRecord = {
+      id: 'tk_2_oneAhead',
+      businessId: 'biz_2',
+      ticketId: 'tk_2',
+      type: 'oneAhead',
+      read: false,
+      pushSent: false,
+      timestamp: 3600,
+    };
+    const ancientOtherBiz: NotificationRecord = {
+      id: 'tk_0_created',
+      businessId: 'biz_2',
+      ticketId: 'tk_0',
+      type: 'created',
+      read: false,
+      pushSent: false,
+      timestamp: 900,
+    };
+    const alreadyRead: NotificationRecord = {
+      id: 'tk_2_created',
+      businessId: 'biz_2',
+      ticketId: 'tk_2',
+      type: 'created',
+      read: true,
+      pushSent: false,
+      timestamp: 3550,
+    };
+
+    const next = extractNewlyArrivedNotifications(
+      initial.nextVersions,
+      [oldNotif, recalledAgain, newBizAlert, ancientOtherBiz, alreadyRead],
+      { initialized: true, minFreshTimestamp: 2500 }
+    );
+    expect(next.fresh.map((n) => `${n.businessId}_${n.id}`)).toEqual([
+      'biz_1_tk_1_recalled',
+      'biz_2_tk_2_oneAhead',
+    ]);
+  });
+
+  it('maps toast severity types, session alert dedupe keys, and browser permission safely', () => {
+    expect(getNotificationToastType('called')).toBe('success');
+    expect(getNotificationToastType('recalled')).toBe('success');
+    expect(getNotificationToastType('oneAhead')).toBe('warning');
+    expect(getNotificationToastType('queuePaused')).toBe('warning');
+    expect(getNotificationToastType('created')).toBe('info');
+
+    const key = `test_alert_${Date.now()}`;
+    expect(wasNotificationRecentlyAlerted(key)).toBe(false);
+    markNotificationAlerted(key);
+    expect(wasNotificationRecentlyAlerted(key)).toBe(true);
+    expect(getBrowserNotificationPermission()).toBe('unsupported');
   });
 });
 

@@ -285,8 +285,21 @@ export function subscribeBusinessPublicDisplays(
   );
 }
 
+async function isBusinessNotificationsEnabled(businessId: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'businesses', businessId));
+    if (!snap.exists()) return true;
+    return (snap.data() as Business).notificationsEnabled !== false;
+  } catch {
+    return true;
+  }
+}
+
 async function notifyQueuePositions(businessId: string, queueId: string): Promise<void> {
   try {
+    const enabled = await isBusinessNotificationsEnabled(businessId);
+    if (!enabled) return;
+
     const snap = await getDocs(
       query(
         collection(db, 'businesses', businessId, 'tickets'),
@@ -306,6 +319,7 @@ async function notifyQueuePositions(businessId: string, queueId: string): Promis
           type: 'twoAhead',
           position,
           ticketNumber: ticket.number,
+          retriggerIfOlderThan: ticket.joinedAt,
         });
       }
       if (position === 1) {
@@ -316,11 +330,13 @@ async function notifyQueuePositions(businessId: string, queueId: string): Promis
           type: 'oneAhead',
           position,
           ticketNumber: ticket.number,
+          retriggerIfOlderThan: ticket.joinedAt,
         });
       }
     }
-  } catch {
-    // Do not block queue call if notification check fails
+  } catch (err) {
+    // Do not block queue operations if notification sync warns
+    console.warn('Queue position notification sync warning:', err);
   }
 }
 
@@ -534,14 +550,17 @@ export async function callNextTicket(
     });
     await batch.commit();
 
-    await createOrDedupeNotification({
-      businessId,
-      ticketId: next.id,
-      customerId: next.customerId,
-      type: 'called',
-      window: cleanWindow,
-      ticketNumber: next.number,
-    });
+    if (await isBusinessNotificationsEnabled(businessId)) {
+      await createOrDedupeNotification({
+        businessId,
+        ticketId: next.id,
+        customerId: next.customerId,
+        type: 'called',
+        window: cleanWindow,
+        ticketNumber: next.number,
+        retriggerIfOlderThan: next.joinedAt,
+      });
+    }
     await notifyQueuePositions(businessId, queueId);
     await syncPublicDisplay(businessId, queueId);
 
@@ -558,15 +577,17 @@ export async function recallTicket(businessId: string, ticket: Ticket): Promise<
       calledAt: Date.now(),
       updatedAt: serverTimestamp(),
     });
-    await createOrDedupeNotification({
-      businessId,
-      ticketId: ticket.id,
-      customerId: ticket.customerId,
-      type: 'recalled',
-      window: ticket.window,
-      ticketNumber: ticket.number,
-      allowRecallUpdate: true,
-    });
+    if (await isBusinessNotificationsEnabled(businessId)) {
+      await createOrDedupeNotification({
+        businessId,
+        ticketId: ticket.id,
+        customerId: ticket.customerId,
+        type: 'recalled',
+        window: ticket.window,
+        ticketNumber: ticket.number,
+        allowRecallUpdate: true,
+      });
+    }
     await syncPublicDisplay(businessId, ticket.queueId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -618,6 +639,7 @@ export async function skipTicket(businessId: string, ticket: Ticket): Promise<vo
       customerId: ticket.customerId,
       type: 'skipped',
       ticketNumber: ticket.number,
+      allowRepeat: true,
     });
     await notifyQueuePositions(businessId, ticket.queueId);
     await syncPublicDisplay(businessId, ticket.queueId);
@@ -719,6 +741,8 @@ export async function moveTicketToQueue(
     });
     await batch.commit();
     await Promise.all([
+      notifyQueuePositions(businessId, oldQueueId),
+      notifyQueuePositions(businessId, newQueue.id),
       syncPublicDisplay(businessId, oldQueueId),
       syncPublicDisplay(businessId, newQueue.id),
     ]);
@@ -730,7 +754,8 @@ export async function moveTicketToQueue(
 export async function setTicketPriority(
   businessId: string,
   ticketId: string,
-  priority: boolean
+  priority: boolean,
+  queueId?: string
 ): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticketId}`;
   try {
@@ -738,6 +763,17 @@ export async function setTicketPriority(
       priority,
       updatedAt: serverTimestamp(),
     });
+    let resolvedQueueId = queueId;
+    if (!resolvedQueueId) {
+      const snap = await getDoc(doc(db, 'businesses', businessId, 'tickets', ticketId));
+      resolvedQueueId = snap.exists() ? (snap.data() as Ticket).queueId : undefined;
+    }
+    if (resolvedQueueId) {
+      await Promise.all([
+        notifyQueuePositions(businessId, resolvedQueueId),
+        syncPublicDisplay(businessId, resolvedQueueId),
+      ]);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -769,11 +805,12 @@ export async function notifyQueueStatusChange(
           type,
           queueName: queue.name,
           ticketNumber: t.number,
+          allowRepeat: true,
         })
       )
     );
     await syncPublicDisplay(businessId, queue.id);
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    console.warn('Queue status notification warning:', err);
   }
 }

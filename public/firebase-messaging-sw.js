@@ -17,17 +17,23 @@ async function initMessagingFromConfig() {
     }
     const messaging = firebase.messaging();
     messaging.onBackgroundMessage((payload) => {
-      const data = payload.data || {};
-      const title = (payload.notification && payload.notification.title) || data.title || 'MaSaRi';
-      const body = (payload.notification && payload.notification.body) || data.body || 'Queue update';
-      const targetUrl = data.url || (data.ticketId && data.businessId
-        ? `/ticket-status?ticket=${encodeURIComponent(data.ticketId)}&biz=${encodeURIComponent(data.businessId)}`
-        : '/');
+      // When payload.notification is present, FCM displays the notification natively via webpush.notification.
+      // Only show manually here for data-only messages to prevent duplicate OS notifications.
+      if (payload.notification) return;
 
-      self.registration.showNotification(title, {
+      const data = payload.data || {};
+      const title = data.title || 'MaSaRi';
+      const body = data.body || 'Queue update';
+      const targetUrl =
+        data.url ||
+        (data.ticketId && data.businessId
+          ? `/ticket-status?ticket=${encodeURIComponent(data.ticketId)}&biz=${encodeURIComponent(data.businessId)}`
+          : '/customer-dashboard');
+
+      return self.registration.showNotification(title, {
         body,
         tag: data.notificationId || data.ticketId || 'masari-queue-update',
-        renotify: false,
+        renotify: true,
         data: { url: targetUrl },
       });
     });
@@ -49,13 +55,15 @@ initMessagingFromConfig();
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/customer-dashboard';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          client.navigate(targetUrl);
+          if ('navigate' in client) {
+            return client.navigate(targetUrl).then(() => client.focus()).catch(() => client.focus());
+          }
           return client.focus();
         }
       }

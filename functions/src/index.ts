@@ -372,22 +372,29 @@ export const dispatchNotificationPush = onDocumentWritten(
     const baseBody = NOTIFICATION_COPY[data.type] || 'Ticket update';
     const body = data.window ? `${baseBody} (Window ${data.window})` : baseBody;
     const title = data.ticketNumber ? `MaSaRi · ${data.ticketNumber}` : 'MaSaRi';
+    const targetLink = `/ticket-status?ticket=${encodeURIComponent(data.ticketId)}&biz=${encodeURIComponent(
+      data.businessId
+    )}${data.ticketNumber ? `&code=${encodeURIComponent(data.ticketNumber)}` : ''}`;
 
     const response = await messaging.sendEachForMulticast({
       tokens: tokens.map((t) => t.token),
       notification: { title, body },
       data: {
+        notificationId: event.params.notificationId,
         businessId: data.businessId,
         ticketId: data.ticketId,
         type: data.type,
         title,
         body,
+        url: targetLink,
       },
       webpush: {
+        notification: {
+          tag: `${data.businessId}_${event.params.notificationId}`,
+          renotify: true,
+        },
         fcmOptions: {
-          link: `/ticket-status?ticket=${encodeURIComponent(data.ticketId)}&biz=${encodeURIComponent(
-            data.businessId
-          )}`,
+          link: targetLink,
         },
       },
     });

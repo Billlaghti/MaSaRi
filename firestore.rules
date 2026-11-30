@@ -698,8 +698,12 @@ service cloud.firestore {
             )
             || (
               isBusinessStaff(businessId)
-              && existing().type == 'recalled'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['timestamp', 'read', 'updatedAt'])
+              && existing().type in ['twoAhead', 'oneAhead', 'called', 'skipped', 'recalled', 'queuePaused', 'queueResumed']
+              && incoming().get('customerId', '') == existing().get('customerId', '')
+              && (incoming().pushSent == false || incoming().pushSent == existing().pushSent)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'timestamp', 'read', 'pushSent', 'window', 'position', 'queueName', 'updatedAt'
+              ])
             )
           );
 

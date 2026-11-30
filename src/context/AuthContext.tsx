@@ -14,8 +14,30 @@ import {
   signOutUser,
 } from '../services/authService';
 import { getBusiness } from '../services/businessService';
-import { cleanupUserPushToken, subscribeForegroundPush } from '../services/messagingService';
-import type { Business, BusinessMode, UserPrivateInfo, UserProfile } from '../types/models';
+import {
+  cleanupUserPushToken,
+  showBrowserNotification,
+  subscribeForegroundPush,
+} from '../services/messagingService';
+import {
+  describeNotification,
+  extractNewlyArrivedNotifications,
+  getNotificationToastType,
+  markNotificationAlerted,
+  notificationVersionKey,
+  subscribeCustomerNotifications,
+  wasNotificationRecentlyAlerted,
+} from '../services/notificationService';
+import { subscribeBusinessTickets, subscribeCustomerTicketRefs } from '../services/queueService';
+import type {
+  Business,
+  BusinessMode,
+  NotificationRecord,
+  UserPrivateInfo,
+  UserProfile,
+  UserTicketRef,
+} from '../types/models';
+import { useI18n } from './I18nContext';
 import { useToast } from '../components/ui/ToastProvider';
 import { playChime } from '../utils/sound';
 
@@ -24,6 +46,7 @@ interface AuthContextValue {
   profile: UserProfile | null;
   privateInfo: UserPrivateInfo | null;
   business: Business | null;
+  customerNotifications: NotificationRecord[];
   loading: boolean;
   needsOnboarding: boolean;
   emailVerified: boolean;
@@ -61,15 +84,34 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { lang, t } = useI18n();
   const { toast } = useToast();
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
   const [business, setBusiness] = useState<Business | null>(null);
+  const [customerTicketRefs, setCustomerTicketRefs] = useState<UserTicketRef[]>([]);
+  const [customerNotifications, setCustomerNotifications] = useState<NotificationRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [emailVerified, setEmailVerified] = useState(false);
   const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
   const authBusyRef = useRef(false);
+
+  // Refs to read latest language & notification preferences inside long-lived snapshot callbacks
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const customerAlertsEnabledRef = useRef(true);
+  customerAlertsEnabledRef.current = privateInfo?.notificationsEnabled !== false;
+  const customerSoundEnabledRef = useRef(true);
+  customerSoundEnabledRef.current = privateInfo?.soundEnabled !== false;
+  const businessRef = useRef<Business | null>(null);
+  businessRef.current = business;
+
+  const seenNotifVersionsRef = useRef<Map<string, number>>(new Map());
+  const notifInitializedRef = useRef(false);
+  const notifSessionStartRef = useRef(Date.now());
 
   const loadUserRecords = useCallback(async (user: FirebaseUser): Promise<UserProfile | null> => {
     setProfileLoadError(null);
@@ -100,6 +142,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setProfile(null);
         setPrivateInfo(null);
         setBusiness(null);
+        setCustomerTicketRefs([]);
+        setCustomerNotifications([]);
+        seenNotifVersionsRef.current = new Map();
+        notifInitializedRef.current = false;
         setProfileLoadError(null);
         setLoading(false);
         return;
@@ -125,13 +171,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubscribe();
   }, [loadUserRecords]);
 
+  // Foreground FCM push listener (deduplicated with Firestore real-time alerts)
   useEffect(() => {
     if (!firebaseUser) return;
     let unsubPush: (() => void) | undefined;
     subscribeForegroundPush((payload) => {
+      const dedupeKey =
+        payload.businessId && payload.notificationId
+          ? `${payload.businessId}_${payload.notificationId}`
+          : '';
+      if (dedupeKey && wasNotificationRecentlyAlerted(dedupeKey)) {
+        return;
+      }
+      if (dedupeKey) markNotificationAlerted(dedupeKey);
+      if (profile?.role === 'customer' && !customerAlertsEnabledRef.current) return;
+
       const text = payload.body ? `${payload.title}: ${payload.body}` : payload.title;
       toast(text, 'info', 5000);
-      playChime();
+      if (
+        (profile?.role === 'customer' && customerSoundEnabledRef.current) ||
+        (profile?.role === 'admin' && businessRef.current?.soundEnabled !== false)
+      ) {
+        playChime();
+      }
     })
       .then((unsub) => {
         unsubPush = unsub;
@@ -141,7 +203,128 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       if (unsubPush) unsubPush();
     };
-  }, [firebaseUser, toast]);
+  }, [firebaseUser, profile?.role, toast]);
+
+  // Global real-time subscription for Customer ticket references
+  useEffect(() => {
+    if (!firebaseUser || profile?.role !== 'customer') {
+      setCustomerTicketRefs([]);
+      setCustomerNotifications([]);
+      seenNotifVersionsRef.current = new Map();
+      notifInitializedRef.current = false;
+      return;
+    }
+
+    seenNotifVersionsRef.current = new Map();
+    notifInitializedRef.current = false;
+    notifSessionStartRef.current = Date.now();
+
+    return subscribeCustomerTicketRefs(firebaseUser.uid, (refs) => {
+      setCustomerTicketRefs(refs);
+    });
+  }, [firebaseUser, profile?.role]);
+
+  // Global real-time Firestore notification listener across all businesses the customer booked with
+  useEffect(() => {
+    if (!firebaseUser || profile?.role !== 'customer') return;
+
+    return subscribeCustomerNotifications(firebaseUser.uid, customerTicketRefs, (list) => {
+      setCustomerNotifications(list);
+
+      const { fresh, nextVersions } = extractNewlyArrivedNotifications(
+        seenNotifVersionsRef.current,
+        list,
+        {
+          initialized: notifInitializedRef.current,
+          minFreshTimestamp: notifSessionStartRef.current - 5000,
+        }
+      );
+      seenNotifVersionsRef.current = nextVersions;
+      if (!notifInitializedRef.current) {
+        notifInitializedRef.current = true;
+        return;
+      }
+
+      if (!fresh.length || !customerAlertsEnabledRef.current) return;
+
+      for (const n of fresh) {
+        const key = `${notificationVersionKey(n)}_${n.timestamp}`;
+        const eventDedupeKey = notificationVersionKey(n);
+        markNotificationAlerted(eventDedupeKey);
+
+        const described = describeNotification(n, langRef.current);
+        const alreadyToastedCreation =
+          n.type === 'created' && wasNotificationRecentlyAlerted(`ticket_created_${n.ticketId}`);
+
+        if (!alreadyToastedCreation) {
+          toast(
+            n.ticketNumber ? `${n.ticketNumber} · ${described.message}` : described.message,
+            getNotificationToastType(n.type),
+            4800
+          );
+          if (customerSoundEnabledRef.current) {
+            playChime();
+          }
+        }
+
+        const bannerTitle = n.ticketNumber ? `${described.title} · ${n.ticketNumber}` : described.title;
+        const targetUrl = `/ticket-status?ticket=${encodeURIComponent(n.ticketId)}&biz=${encodeURIComponent(
+          n.businessId
+        )}${n.ticketNumber ? `&code=${encodeURIComponent(n.ticketNumber)}` : ''}`;
+
+        showBrowserNotification({
+          title: bannerTitle,
+          body: described.message,
+          tag: key,
+          url: targetUrl,
+        }).catch(() => undefined);
+      }
+    });
+  }, [firebaseUser, profile?.role, customerTicketRefs, toast]);
+
+  // Global lightweight real-time alert for Admin when a new online ticket joins their business queue
+  useEffect(() => {
+    if (!firebaseUser || profile?.role !== 'admin' || !business?.id) return;
+
+    let initialized = false;
+    const knownIds = new Set<string>();
+    const baselineTs = Date.now();
+
+    return subscribeBusinessTickets(business.id, (tickets) => {
+      if (!initialized) {
+        tickets.forEach((tk) => knownIds.add(tk.id));
+        initialized = true;
+        return;
+      }
+
+      const newlyJoinedOnline = tickets.filter(
+        (tk) =>
+          !knownIds.has(tk.id) &&
+          tk.source === 'online' &&
+          tk.status === 'waiting' &&
+          tk.joinedAt >= baselineTs - 5000
+      );
+      tickets.forEach((tk) => knownIds.add(tk.id));
+
+      if (!newlyJoinedOnline.length) return;
+      const biz = businessRef.current;
+      if (biz?.notificationsEnabled === false) return;
+
+      for (const tk of newlyJoinedOnline) {
+        const msg = `${tRef.current('newOnlineTicket')}: ${tk.number}`;
+        toast(msg, 'info', 4000);
+        if (biz?.soundEnabled !== false) {
+          playChime();
+        }
+        showBrowserNotification({
+          title: tRef.current('appName'),
+          body: msg,
+          tag: `admin_online_tk_${tk.id}`,
+          url: '/live-queue',
+        }).catch(() => undefined);
+      }
+    });
+  }, [firebaseUser, profile?.role, business?.id, toast]);
 
   const signInWithCredentials = useCallback(
     async (identifier: string, password: string) => {
@@ -263,6 +446,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProfile(null);
     setPrivateInfo(null);
     setBusiness(null);
+    setCustomerTicketRefs([]);
+    setCustomerNotifications([]);
+    seenNotifVersionsRef.current = new Map();
+    notifInitializedRef.current = false;
     setEmailVerified(false);
     setProfileLoadError(null);
   }, []);
@@ -276,6 +463,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile,
         privateInfo,
         business,
+        customerNotifications,
         loading,
         needsOnboarding,
         emailVerified,

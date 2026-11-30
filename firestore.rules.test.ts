@@ -57,5 +57,7 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).toContain('|| resource == null');
     expect(rulesContent).toContain("incoming().type in ['created', 'cancelled']");
     expect(rulesContent).toContain('data.customerId == request.auth.uid');
+    expect(rulesContent).toContain("'pushSent'");
+    expect(rulesContent).toContain("incoming().get('customerId', '') == existing().get('customerId', '')");
   });
 });
