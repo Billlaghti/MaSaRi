@@ -546,6 +546,10 @@ service cloud.firestore {
           && (
             (
               isBusinessStaff(businessId)
+              && (
+                incoming().branchId == existing().branchId
+                || exists(/databases/$(database)/documents/businesses/$(businessId)/branches/$(incoming().branchId))
+              )
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'branchId', 'name', 'nameAr', 'prefix', 'avgServiceMin',
                 'maxSize', 'status', 'enabled', 'ticketCounter', 'defaultWindow', 'updatedAt'
@@ -592,6 +596,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId))
           && get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.enabled == true
           && get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.status == 'open'
+          && incoming().branchId == get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.branchId
           && (
             (
               isBusinessStaff(businessId)
@@ -612,14 +617,24 @@ service cloud.firestore {
           && isValidId(ticketId)
           && isValidTicket(incoming(), businessId)
           && incoming().businessId == existing().businessId
+          && incoming().number == existing().number
+          && incoming().source == existing().source
           && incoming().createdBy == existing().createdBy
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && !(existing().status in ['completed', 'cancelled'])
           && (
             // Tier 1: Business Staff / Owner
             (
               isBusinessStaff(businessId)
               && incoming().get('customerId', '') == existing().get('customerId', '')
+              && (
+                (incoming().queueId == existing().queueId && incoming().branchId == existing().branchId)
+                || (
+                  exists(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId))
+                  && incoming().branchId == get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.branchId
+                )
+              )
               && (
                 incoming().joinedAt == existing().joinedAt
                 || incoming().status == 'waiting'
@@ -739,7 +754,9 @@ service cloud.firestore {
         && isValidTicketCodeIndex(incoming(), code)
         && incoming().updatedAt == request.time
         && existsAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId))
-        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.createdBy == request.auth.uid;
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.createdBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.number == incoming().code
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.queueId == incoming().queueId;
 
       allow update: if isSignedIn()
         && isValidTicketCode(code)
@@ -747,17 +764,25 @@ service cloud.firestore {
         && incoming().code == existing().code
         && incoming().ticketId == existing().ticketId
         && incoming().businessId == existing().businessId
-        && incoming().queueId == existing().queueId
         && incoming().joinedAt == existing().joinedAt
         && incoming().updatedAt == request.time
+        && !(existing().status in ['completed', 'cancelled'])
         && (
           (
             isBusinessStaff(existing().businessId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'window', 'updatedAt'])
+            && (
+              incoming().queueId == existing().queueId
+              || exists(/databases/$(database)/documents/businesses/$(existing().businessId)/queues/$(incoming().queueId))
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'queueId', 'branchName', 'branchNameAr', 'queueName', 'queueNameAr',
+              'status', 'window', 'updatedAt'
+            ])
           )
           || (
             get(/databases/$(database)/documents/businesses/$(existing().businessId)/tickets/$(existing().ticketId)).data.customerId == request.auth.uid
             && existing().status in ['waiting', 'called']
+            && incoming().queueId == existing().queueId
             && incoming().status == 'cancelled'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )

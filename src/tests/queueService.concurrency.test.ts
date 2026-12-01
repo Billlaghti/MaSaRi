@@ -1,0 +1,468 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Ticket } from '../types/models';
+
+type StoreMap = Map<string, Record<string, unknown>>;
+
+const { store, mockAuth, makeDocRef } = vi.hoisted(() => {
+  const store: StoreMap = new Map();
+  const mockAuth = {
+    currentUser: { uid: 'staff_1' } as { uid: string } | null,
+  };
+  const makeDocRef = (path: string) => ({
+    __type: 'docRef' as const,
+    path,
+    id: path.split('/').pop() || '',
+  });
+  return { store, mockAuth, makeDocRef };
+});
+
+vi.mock('../firebase/config', () => ({
+  auth: mockAuth,
+  db: { __type: 'mockDb' },
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+}));
+
+vi.mock('firebase/firestore', () => {
+  const collection = (_db: unknown, ...segments: string[]) => ({
+    __type: 'colRef' as const,
+    path: segments.join('/'),
+  });
+
+  const doc = (_db: unknown, ...segments: string[]) => makeDocRef(segments.join('/'));
+
+  const where = (field: string, op: string, value: unknown) => ({
+    __type: 'where' as const,
+    field,
+    op,
+    value,
+  });
+
+  const query = (colRef: { path: string }, ...constraints: Array<{ field: string; op: string; value: unknown }>) => ({
+    __type: 'queryRef' as const,
+    path: colRef.path,
+    constraints,
+  });
+
+  const serverTimestamp = () => 9_999_999;
+
+  const makeSnap = (path: string, data: Record<string, unknown> | undefined) => ({
+    id: path.split('/').pop() || '',
+    exists: () => data !== undefined,
+    data: () => (data ? { ...data } : undefined),
+  });
+
+  const getDoc = async (ref: { path: string }) => {
+    return makeSnap(ref.path, store.get(ref.path));
+  };
+
+  const getDocs = async (q: { path: string; constraints?: Array<{ field: string; op: string; value: unknown }> }) => {
+    const prefix = `${q.path}/`;
+    const docs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+    for (const [k, v] of store.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      const rest = k.slice(prefix.length);
+      if (rest.includes('/')) continue;
+      const matches = (q.constraints || []).every((c) => {
+        if (c.op === '==') return v[c.field] === c.value;
+        return true;
+      });
+      if (matches) {
+        docs.push({
+          id: rest,
+          data: () => ({ ...v }),
+        });
+      }
+    }
+    return { docs };
+  };
+
+  const setDoc = async (ref: { path: string }, data: Record<string, unknown>) => {
+    store.set(ref.path, { ...data });
+  };
+
+  const updateDoc = async (ref: { path: string }, patch: Record<string, unknown>) => {
+    const existing = store.get(ref.path);
+    if (!existing) throw new Error(`Missing document at ${ref.path}`);
+    store.set(ref.path, { ...existing, ...patch });
+  };
+
+  const writeBatch = () => {
+    const ops: Array<() => void> = [];
+    return {
+      update: (ref: { path: string }, patch: Record<string, unknown>) => {
+        ops.push(() => {
+          const existing = store.get(ref.path) || {};
+          store.set(ref.path, { ...existing, ...patch });
+        });
+      },
+      commit: async () => {
+        ops.forEach((op) => op());
+      },
+    };
+  };
+
+  const versions = new Map<string, number>();
+  const bumpVersion = (path: string) => versions.set(path, (versions.get(path) || 0) + 1);
+
+  const runTransaction = async (
+    _db: unknown,
+    fn: (tx: {
+      get: (ref: { path: string }) => Promise<ReturnType<typeof makeSnap>>;
+      set: (ref: { path: string }, data: Record<string, unknown>) => void;
+      update: (ref: { path: string }, patch: Record<string, unknown>) => void;
+    }) => Promise<unknown>
+  ) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const readVersions = new Map<string, number>();
+      const stagedWrites: Array<{ path: string; data: Record<string, unknown>; mode: 'set' | 'update' }> = [];
+      const tx = {
+        get: async (ref: { path: string }) => {
+          if (!readVersions.has(ref.path)) {
+            readVersions.set(ref.path, versions.get(ref.path) || 0);
+          }
+          return makeSnap(ref.path, store.get(ref.path));
+        },
+        set: (ref: { path: string }, data: Record<string, unknown>) => {
+          stagedWrites.push({ path: ref.path, data: { ...data }, mode: 'set' });
+        },
+        update: (ref: { path: string }, patch: Record<string, unknown>) => {
+          stagedWrites.push({ path: ref.path, data: { ...patch }, mode: 'update' });
+        },
+      };
+      const result = await fn(tx);
+      let conflict = false;
+      for (const [p, v] of readVersions.entries()) {
+        if ((versions.get(p) || 0) !== v) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) continue;
+
+      for (const w of stagedWrites) {
+        if (w.mode === 'set') {
+          store.set(w.path, w.data);
+        } else {
+          const cur = store.get(w.path);
+          if (!cur) throw new Error(`Transaction update failed: missing ${w.path}`);
+          store.set(w.path, { ...cur, ...w.data });
+        }
+        bumpVersion(w.path);
+      }
+      return result;
+    }
+    throw new Error('Transaction aborted after max retries');
+  };
+
+  const onSnapshot = () => () => undefined;
+
+  return {
+    collection,
+    doc,
+    where,
+    query,
+    serverTimestamp,
+    getDoc,
+    getDocs,
+    setDoc,
+    updateDoc,
+    writeBatch,
+    runTransaction,
+    onSnapshot,
+  };
+});
+
+import {
+  callNextTicket,
+  cancelTicket,
+  completeTicket,
+  createTicket,
+  moveTicketToQueue,
+  setTicketPriority,
+  skipTicket,
+  startServingTicket,
+} from '../services/queueService';
+
+function seedBaseBusiness() {
+  store.clear();
+  mockAuth.currentUser = { uid: 'staff_1' };
+
+  store.set('businesses/biz_1', {
+    ownerUid: 'staff_1',
+    businessName: 'Well Clinic',
+    companyUsername: 'WL',
+    businessMode: 'queue',
+    defaultAvgServiceMin: 5,
+    defaultMaxQueueSize: 50,
+    notificationsEnabled: true,
+    soundEnabled: true,
+  });
+
+  store.set('businesses/biz_1/branches/br_1', {
+    businessId: 'biz_1',
+    name: 'Main Branch',
+    nameAr: 'الفرع الرئيسي',
+    active: true,
+  });
+
+  store.set('businesses/biz_1/branches/br_2', {
+    businessId: 'biz_1',
+    name: 'North Branch',
+    nameAr: 'فرع الشمال',
+    active: true,
+  });
+
+  store.set('businesses/biz_1/queues/q_1', {
+    businessId: 'biz_1',
+    branchId: 'br_1',
+    name: 'General Desk',
+    nameAr: 'الاستقبال',
+    prefix: 'WL',
+    avgServiceMin: 5,
+    maxSize: 10,
+    status: 'open',
+    enabled: true,
+    ticketCounter: 0,
+  });
+
+  store.set('businesses/biz_1/queues/q_2', {
+    businessId: 'biz_1',
+    branchId: 'br_2',
+    name: 'Lab Desk',
+    nameAr: 'المختبر',
+    prefix: 'WL',
+    avgServiceMin: 8,
+    maxSize: 10,
+    status: 'open',
+    enabled: true,
+    ticketCounter: 0,
+  });
+}
+
+describe('queueService transactional integrity & race condition prevention', () => {
+  beforeEach(() => {
+    seedBaseBusiness();
+  });
+
+  it('creates walk-in and online tickets cleanly and enforces maxSize + open queue limits', async () => {
+    const q1 = store.get('businesses/biz_1/queues/q_1')!;
+    store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 1 });
+
+    const first = await createTicket({
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      source: 'walkin',
+    });
+    expect(first.status).toBe('waiting');
+    expect(store.get(`ticketCodes/${first.number}`)?.ticketId).toBe(first.id);
+    expect(store.get('businesses/biz_1/publicDisplay/q_1')?.waitingCount).toBe(1);
+
+    // Second ticket (both walk-in and online) must reject with queueFull
+    await expect(
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'walkin',
+      })
+    ).rejects.toThrow('queueFull');
+
+    mockAuth.currentUser = { uid: 'cust_1' };
+    await expect(
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'online',
+        customerId: 'cust_1',
+      })
+    ).rejects.toThrow('queueFull');
+
+    // Paused queue must also reject ticket creation
+    store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 10, status: 'paused' });
+    await expect(
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'online',
+        customerId: 'cust_1',
+      })
+    ).rejects.toThrow('Queue is not open');
+  });
+
+  it('prevents double-calling the same ticket when two callNextTicket operations race', async () => {
+    store.set('businesses/biz_1/tickets/tk_1', {
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchId: 'br_1',
+      number: 'WL001',
+      status: 'waiting',
+      source: 'online',
+      createdBy: 'cust_1',
+      customerId: 'cust_1',
+      priority: false,
+      joinedAt: 1000,
+    });
+    store.set('ticketCodes/WL001', {
+      code: 'WL001',
+      ticketId: 'tk_1',
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      status: 'waiting',
+      joinedAt: 1000,
+    });
+    store.set('businesses/biz_1/tickets/tk_2', {
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchId: 'br_1',
+      number: 'WL002',
+      status: 'waiting',
+      source: 'online',
+      createdBy: 'cust_2',
+      customerId: 'cust_2',
+      priority: false,
+      joinedAt: 2000,
+    });
+    store.set('ticketCodes/WL002', {
+      code: 'WL002',
+      ticketId: 'tk_2',
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      status: 'waiting',
+      joinedAt: 2000,
+    });
+
+    const [c1, c2] = await Promise.all([
+      callNextTicket('biz_1', 'q_1', '1'),
+      callNextTicket('biz_1', 'q_1', '2'),
+    ]);
+
+    expect(c1?.id).toBe('tk_1');
+    expect(c2?.id).toBe('tk_2');
+    expect(store.get('businesses/biz_1/tickets/tk_1')?.status).toBe('called');
+    expect(store.get('businesses/biz_1/tickets/tk_1')?.window).toBe('1');
+    expect(store.get('businesses/biz_1/tickets/tk_2')?.status).toBe('called');
+    expect(store.get('businesses/biz_1/tickets/tk_2')?.window).toBe('2');
+
+    // A third call when queue has no waiting tickets returns null
+    const c3 = await callNextTicket('biz_1', 'q_1', '3');
+    expect(c3).toBeNull();
+  });
+
+  it('refuses callNextTicket when queue is paused', async () => {
+    store.set('businesses/biz_1/queues/q_1', {
+      ...store.get('businesses/biz_1/queues/q_1')!,
+      status: 'paused',
+    });
+    store.set('businesses/biz_1/tickets/tk_1', {
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchId: 'br_1',
+      number: 'WL001',
+      status: 'waiting',
+      source: 'walkin',
+      createdBy: 'staff_1',
+      priority: false,
+      joinedAt: 1000,
+    });
+
+    const res = await callNextTicket('biz_1', 'q_1', '1');
+    expect(res).toBeNull();
+    expect(store.get('businesses/biz_1/tickets/tk_1')?.status).toBe('waiting');
+  });
+
+  it('handles full lifecycle, terminal state locks, and queue moves while keeping ticketCodes synced', async () => {
+    const tk: Ticket = {
+      id: 'tk_10',
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchId: 'br_1',
+      number: 'WL010',
+      status: 'waiting',
+      source: 'online',
+      customerId: 'cust_10',
+      createdBy: 'cust_10',
+      priority: false,
+      joinedAt: 1000,
+    };
+    store.set('businesses/biz_1/tickets/tk_10', { ...tk });
+    store.set('ticketCodes/WL010', {
+      code: 'WL010',
+      ticketId: 'tk_10',
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchName: 'Main Branch',
+      queueName: 'General Desk',
+      status: 'waiting',
+      joinedAt: 1000,
+    });
+
+    // Move across branches within same business updates ticket + ticketCodes metadata
+    await moveTicketToQueue('biz_1', tk, {
+      id: 'q_2',
+      businessId: 'biz_1',
+      branchId: 'br_2',
+      name: 'Lab Desk',
+      nameAr: 'المختبر',
+      prefix: 'WL',
+      avgServiceMin: 8,
+      maxSize: 10,
+      status: 'open',
+      enabled: true,
+      ticketCounter: 0,
+    });
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.queueId).toBe('q_2');
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.branchId).toBe('br_2');
+    expect(store.get('ticketCodes/WL010')?.queueId).toBe('q_2');
+    expect(store.get('ticketCodes/WL010')?.queueName).toBe('Lab Desk');
+    expect(store.get('ticketCodes/WL010')?.branchName).toBe('North Branch');
+
+    // Cross-business move must throw
+    await expect(
+      moveTicketToQueue('biz_1', tk, {
+        id: 'q_other',
+        businessId: 'biz_other',
+        branchId: 'br_x',
+        name: 'Foreign',
+        prefix: 'FX',
+        avgServiceMin: 5,
+        maxSize: 10,
+        status: 'open',
+        enabled: true,
+        ticketCounter: 0,
+      })
+    ).rejects.toThrow('Cross-business queue move is not allowed');
+
+    // Toggle priority, call, skip, re-call, serve, complete
+    await setTicketPriority('biz_1', 'tk_10', true, 'q_2');
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.priority).toBe(true);
+
+    const called = await callNextTicket('biz_1', 'q_2', '5');
+    expect(called?.id).toBe('tk_10');
+
+    await skipTicket('biz_1', { ...tk, queueId: 'q_2', branchId: 'br_2', status: 'called' });
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.status).toBe('waiting');
+
+    await callNextTicket('biz_1', 'q_2', '5');
+    await startServingTicket('biz_1', { ...tk, queueId: 'q_2', branchId: 'br_2', status: 'called' });
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.status).toBe('serving');
+
+    await completeTicket('biz_1', { ...tk, queueId: 'q_2', branchId: 'br_2', status: 'serving' });
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.status).toBe('completed');
+    expect(store.get('ticketCodes/WL010')?.status).toBe('completed');
+
+    // Terminal state lock: cancelling or prioritizing after completion is safely ignored
+    await cancelTicket('biz_1', { ...tk, status: 'waiting' }, true);
+    await setTicketPriority('biz_1', 'tk_10', false, 'q_2');
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.status).toBe('completed');
+    expect(store.get('businesses/biz_1/tickets/tk_10')?.priority).toBe(true);
+  });
+});

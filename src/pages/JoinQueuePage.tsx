@@ -54,6 +54,7 @@ export const JoinQueuePage: React.FC = () => {
   const [createdQueue, setCreatedQueue] = useState<Queue | null>(null);
   const [createdPosition, setCreatedPosition] = useState<number>(1);
   const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const joiningRef = useRef(false);
 
   useEffect(() => {
@@ -97,16 +98,23 @@ export const JoinQueuePage: React.FC = () => {
   const handleLookup = async () => {
     const clean = lookupValue.trim().toUpperCase();
     if (!clean) return;
-    const found = await findTicketByCode(clean);
-    if (!found) {
+    try {
+      const found = await findTicketByCode(clean);
+      if (!found) {
+        toast(t('ticketNotFound'), 'error');
+        return;
+      }
+      openFoundTicket(found);
+    } catch (err) {
+      console.error('Ticket lookup failed:', err);
       toast(t('ticketNotFound'), 'error');
-      return;
     }
-    openFoundTicket(found);
   };
 
   const extractReadableError = (err: unknown, fallback: string): string => {
     const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw === 'queueFull') return t('queueFullError');
+    if (raw === 'Queue is not open') return t('queueNotOpen');
     if (raw.startsWith('{"error":')) {
       try {
         const parsed = JSON.parse(raw) as { error?: string };
@@ -153,13 +161,14 @@ export const JoinQueuePage: React.FC = () => {
   };
 
   const handleCancelCreated = async () => {
-    if (!createdTicket) return;
+    if (!createdTicket || cancelling) return;
     const ok = await confirmDialog({
       message: t('areYouSure'),
       confirmLabel: t('yes'),
       danger: true,
     });
     if (!ok) return;
+    setCancelling(true);
     try {
       await cancelTicket(createdTicket.businessId, createdTicket, false);
       toast(t('ticketCancelled'), 'success');
@@ -168,6 +177,8 @@ export const JoinQueuePage: React.FC = () => {
     } catch (err) {
       console.error('Unable to cancel ticket:', err);
       toast(extractReadableError(err, t('unableToCancelTicket') || 'Unable to cancel ticket'), 'error');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -445,6 +456,7 @@ export const JoinQueuePage: React.FC = () => {
                 type="button"
                 className="btn btn--ghost btn--block"
                 style={{ marginTop: 10 }}
+                disabled={cancelling}
                 onClick={handleCancelCreated}
               >
                 {t('cancelTicket')}

@@ -64,7 +64,7 @@ export const BranchesPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!business?.id || !name.trim()) return;
+    if (!business?.id || !name.trim() || saving) return;
     setSaving(true);
     try {
       const payload = {
@@ -81,6 +81,9 @@ export const BranchesPage: React.FC = () => {
       }
       toast(t('savedSuccessfully'), 'success');
       setModalOpen(false);
+    } catch (err) {
+      console.error('Branch save failed:', err);
+      toast(t('operationFailed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -95,8 +98,13 @@ export const BranchesPage: React.FC = () => {
       danger: true,
     });
     if (!ok) return;
-    await deleteBranch(business.id, branch.id);
-    toast(t('deletedSuccessfully'), 'success');
+    try {
+      await deleteBranch(business.id, branch.id);
+      toast(t('deletedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Branch delete failed:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const filtered = branches.filter((b) => {

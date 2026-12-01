@@ -21,6 +21,7 @@ import {
 } from '../services/queueService';
 import { showBrowserNotification } from '../services/messagingService';
 import {
+  deriveWaitingPositionFromNotifications,
   subscribeTicketNotifications,
   wasNotificationRecentlyAlerted,
 } from '../services/notificationService';
@@ -48,9 +49,9 @@ export const TicketStatusPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const tempSession = getTicketSession();
-  const ticketIdParam = searchParams.get('ticket') || tempSession?.ticketId || '';
-  const bizIdParam = searchParams.get('biz') || tempSession?.businessId || '';
-  const codeParam = searchParams.get('code') || tempSession?.code || '';
+  const ticketIdParam = searchParams.get('ticket') || (!firebaseUser ? tempSession?.ticketId || '' : '');
+  const bizIdParam = searchParams.get('biz') || (!firebaseUser ? tempSession?.businessId || '' : '');
+  const codeParam = searchParams.get('code') || (!firebaseUser ? tempSession?.code || '' : '');
 
   const [lookupInput, setLookupInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -65,6 +66,7 @@ export const TicketStatusPage: React.FC = () => {
   const [ticketNotifications, setTicketNotifications] = useState<NotificationRecord[]>([]);
   const [notifOpen, setNotifOpen] = useState(false);
   const [loadingTicket, setLoadingTicket] = useState(Boolean(ticketIdParam && bizIdParam));
+  const [cancelling, setCancelling] = useState(false);
 
   const prevStatusRef = useRef<string | null>(null);
   const prevQueueStatusRef = useRef<string | null>(null);
@@ -92,6 +94,7 @@ export const TicketStatusPage: React.FC = () => {
     }
 
     setLoadingTicket(true);
+    let subscribedQueueId = '';
     let unsubQueueTickets: (() => void) | undefined;
     let unsubNotifs: (() => void) | undefined;
 
@@ -118,7 +121,9 @@ export const TicketStatusPage: React.FC = () => {
           console.warn('Unable to load ticket business/branch metadata:', err);
         }
 
-        if (!unsubQueueTickets && profile?.role === 'admin') {
+        if (profile?.role === 'admin' && subscribedQueueId !== tk.queueId) {
+          if (unsubQueueTickets) unsubQueueTickets();
+          subscribedQueueId = tk.queueId;
           unsubQueueTickets = subscribeQueueTickets(bizIdParam, tk.queueId, setQueueTickets);
         }
         if (!unsubNotifs && (profile?.role === 'admin' || tk.customerId === firebaseUser?.uid)) {
@@ -293,12 +298,17 @@ export const TicketStatusPage: React.FC = () => {
   const handleLookup = async () => {
     const clean = lookupInput.trim().toUpperCase();
     if (!clean) return;
-    const found = await findTicketByCode(clean);
-    if (!found) {
+    try {
+      const found = await findTicketByCode(clean);
+      if (!found) {
+        toast(t('ticketNotFound'), 'error');
+        return;
+      }
+      openFoundTicket(found);
+    } catch (err) {
+      console.error('Ticket lookup failed:', err);
       toast(t('ticketNotFound'), 'error');
-      return;
     }
-    openFoundTicket(found);
   };
 
   const handleExitTempSession = () => {
@@ -311,18 +321,22 @@ export const TicketStatusPage: React.FC = () => {
       toast(t('signInToManageTicket'), 'info');
       return;
     }
+    if (cancelling) return;
     const ok = await confirmDialog({
       message: t('areYouSure'),
       confirmLabel: t('yes'),
       danger: true,
     });
     if (!ok) return;
+    setCancelling(true);
     try {
       await cancelTicket(ticket.businessId, ticket, profile?.role === 'admin');
       toast(t('ticketCancelled'), 'success');
     } catch (err) {
       console.error('Unable to cancel ticket:', err);
       toast(t('unableToCancelTicket') || 'Unable to cancel ticket', 'error');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -356,13 +370,7 @@ export const TicketStatusPage: React.FC = () => {
   const servingNumber = serving?.number || publicDisplay?.servingNumber || t('none');
   let pos = ticket && queueTickets.length ? positionInQueue(queueTickets, ticket.id) : 0;
   if (effectiveStatus === 'waiting' && pos === 0 && notifications.length > 0) {
-    const latestSkippedTs = notifications.find((n) => n.type === 'skipped')?.timestamp || 0;
-    const oneAhead = notifications.find((n) => n.type === 'oneAhead' && n.timestamp > latestSkippedTs);
-    const twoAhead = notifications.find((n) => n.type === 'twoAhead' && n.timestamp > latestSkippedTs);
-    const created = notifications.find((n) => n.type === 'created' && n.timestamp > latestSkippedTs);
-    if (oneAhead) pos = 1;
-    else if (twoAhead) pos = 2;
-    else if (created && typeof created.position === 'number' && created.position > 0) pos = created.position;
+    pos = deriveWaitingPositionFromNotifications(notifications);
   }
   const eta = pos > 0 ? estimateWaitMinutes(pos, queue?.avgServiceMin || 5) : null;
   const qrPayload = effectiveNumber ? buildTicketQrPayload(effectiveNumber) : '';
@@ -618,6 +626,7 @@ export const TicketStatusPage: React.FC = () => {
                       type="button"
                       className="btn btn--ghost"
                       style={{ flex: 1 }}
+                      disabled={cancelling}
                       onClick={handleCancel}
                     >
                       <span className="material-symbols-rounded">close</span>

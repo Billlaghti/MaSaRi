@@ -56,7 +56,7 @@ export const SettingsPage: React.FC = () => {
   }, [business?.id]);
 
   const handleSaveUsername = async () => {
-    if (!business) return;
+    if (!business || saving) return;
     if (!emailVerified) {
       setUsernameStatus(t('verifyEmailToUnlockFeature'));
       return;
@@ -70,19 +70,27 @@ export const SettingsPage: React.FC = () => {
       setEditingUsername(false);
       return;
     }
-    const res = await changeCompanyUsername(business.id, business.companyUsername, cleaned);
-    if ('error' in res) {
-      setUsernameStatus(t(res.error) || res.error);
-      return;
+    setSaving(true);
+    try {
+      const res = await changeCompanyUsername(business.id, business.companyUsername, cleaned);
+      if ('error' in res) {
+        setUsernameStatus(t(res.error) || res.error);
+        return;
+      }
+      await refreshProfile();
+      setEditingUsername(false);
+      setUsernameStatus('');
+      toast(t('savedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Failed to change company username:', err);
+      toast(t('operationFailed'), 'error');
+    } finally {
+      setSaving(false);
     }
-    await refreshProfile();
-    setEditingUsername(false);
-    setUsernameStatus('');
-    toast(t('savedSuccessfully'), 'success');
   };
 
   const handleSaveSettings = async () => {
-    if (!business) return;
+    if (!business || saving) return;
     setSaving(true);
     try {
       await updateBusinessProfile(business.id, {
@@ -94,6 +102,9 @@ export const SettingsPage: React.FC = () => {
       });
       await refreshProfile();
       toast(t('savedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Settings save failed:', err);
+      toast(t('operationFailed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -101,12 +112,17 @@ export const SettingsPage: React.FC = () => {
 
   const handleEnablePush = async () => {
     if (!firebaseUser) return;
-    const res = await registerWebPushToken(firebaseUser.uid);
-    if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
-    else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
-      toast(t('browserNotificationsEnabled'), 'success', 4500);
-    } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
-    else toast(t('pushNotificationsUnsupported'), 'warning');
+    try {
+      const res = await registerWebPushToken(firebaseUser.uid);
+      if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
+      else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
+        toast(t('browserNotificationsEnabled'), 'success', 4500);
+      } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
+      else toast(t('pushNotificationsUnsupported'), 'warning');
+    } catch (err) {
+      console.error('Enable push failed:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   return (

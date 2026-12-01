@@ -60,4 +60,25 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
     expect(rulesContent).toContain("'pushSent'");
     expect(rulesContent).toContain("incoming().get('customerId', '') == existing().get('customerId', '')");
   });
+
+  it('enforces queue/ticket branch integrity, immutable number/source, and terminal state locks', () => {
+    expect(rulesContent).toContain(
+      'incoming().branchId == existing().branchId\n                || exists(/databases/$(database)/documents/businesses/$(businessId)/branches/$(incoming().branchId))'
+    );
+    expect(rulesContent).toContain(
+      'incoming().branchId == get(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.branchId'
+    );
+    expect(rulesContent).toContain('incoming().number == existing().number');
+    expect(rulesContent).toContain('incoming().source == existing().source');
+    expect(rulesContent).toContain("!(existing().status in ['completed', 'cancelled'])");
+  });
+
+  it('enforces ticketCodes lookup integrity on creation, queue moves, and terminal locks', () => {
+    expect(rulesContent).toContain('data.number == incoming().code');
+    expect(rulesContent).toContain('data.queueId == incoming().queueId');
+    expect(rulesContent).toContain('incoming().queueId == existing().queueId');
+    expect(rulesContent).toContain(
+      'exists(/databases/$(database)/documents/businesses/$(existing().businessId)/queues/$(incoming().queueId))'
+    );
+  });
 });

@@ -40,6 +40,7 @@ import type {
 import { useI18n } from './I18nContext';
 import { useToast } from '../components/ui/ToastProvider';
 import { playChime } from '../utils/sound';
+import { clearTicketSession } from '../utils/ticketSession';
 
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
@@ -112,18 +113,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const seenNotifVersionsRef = useRef<Map<string, number>>(new Map());
   const notifInitializedRef = useRef(false);
   const notifSessionStartRef = useRef(Date.now());
+  const authSeqRef = useRef(0);
 
   const loadUserRecords = useCallback(async (user: FirebaseUser): Promise<UserProfile | null> => {
+    const reqSeq = ++authSeqRef.current;
     setProfileLoadError(null);
     const [prof, priv] = await Promise.all([
       fetchUserProfile(user.uid),
       fetchUserPrivateInfo(user.uid).catch(() => null),
     ]);
+    if (reqSeq !== authSeqRef.current) return null;
     setProfile(prof);
     setPrivateInfo(priv);
     setEmailVerified(Boolean(user.emailVerified));
     if (prof?.role === 'admin' && prof.businessId) {
       const biz = await getBusiness(prof.businessId);
+      if (reqSeq !== authSeqRef.current) return prof;
       setBusiness(biz);
     } else {
       setBusiness(null);
@@ -139,6 +144,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setEmailVerified(Boolean(user?.emailVerified));
 
       if (!user) {
+        authSeqRef.current += 1;
         setProfile(null);
         setPrivateInfo(null);
         setBusiness(null);
@@ -155,14 +161,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      const seqAtStart = authSeqRef.current;
       setLoading(true);
       try {
         await loadUserRecords(user);
       } catch (err) {
-        setProfile(null);
-        setPrivateInfo(null);
-        setBusiness(null);
-        setProfileLoadError(err instanceof Error ? err.message : 'Unable to load profile');
+        if (seqAtStart === authSeqRef.current - 1 || auth.currentUser?.uid === user.uid) {
+          setProfile(null);
+          setPrivateInfo(null);
+          setBusiness(null);
+          setProfileLoadError(err instanceof Error ? err.message : 'Unable to load profile');
+        }
       } finally {
         setLoading(false);
       }
@@ -437,11 +446,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [loadUserRecords]);
 
   const signOut = useCallback(async () => {
+    authSeqRef.current += 1;
     const uid = auth.currentUser?.uid;
     if (uid) {
       await cleanupUserPushToken(uid);
     }
     await signOutUser();
+    clearTicketSession();
     setFirebaseUser(null);
     setProfile(null);
     setPrivateInfo(null);

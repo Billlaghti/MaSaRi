@@ -8,9 +8,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
-  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase/config';
@@ -32,10 +30,36 @@ import { createOrDedupeNotification } from './notificationService';
 function randomSuffix(length = 3): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let out = '';
+  const cryptoApi = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    const buf = new Uint32Array(length);
+    cryptoApi.getRandomValues(buf);
+    for (let i = 0; i < length; i++) {
+      out += chars[buf[i] % chars.length];
+    }
+    return out;
+  }
   for (let i = 0; i < length; i++) {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
+}
+
+export function isValidStatusTransition(
+  from: Ticket['status'],
+  to: Ticket['status'],
+  actor: 'staff' | 'customer' = 'staff'
+): boolean {
+  if (from === 'completed' || from === 'cancelled') return false;
+  if (actor === 'customer') {
+    return (from === 'waiting' || from === 'called') && to === 'cancelled';
+  }
+  if (to === 'called') return from === 'waiting';
+  if (to === 'serving') return from === 'called';
+  if (to === 'waiting') return from === 'waiting' || from === 'called' || from === 'serving';
+  if (to === 'completed') return from === 'called' || from === 'serving';
+  if (to === 'cancelled') return from === 'waiting' || from === 'called' || from === 'serving';
+  return false;
 }
 
 export function sortWaitingTickets(tickets: Ticket[]): Ticket[] {
@@ -84,7 +108,10 @@ export function subscribeBusinessTickets(
     (snap) => {
       cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -100,7 +127,10 @@ export function subscribeQueueTickets(
     (snap) => {
       cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -119,7 +149,10 @@ export function subscribeCustomerBusinessTickets(
     (snap) => {
       cb(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) })));
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -195,7 +228,10 @@ export function subscribeCustomerTicketRefs(
         .sort((a, b) => b.joinedAt - a.joinedAt);
       cb(refs);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -373,6 +409,17 @@ export async function createTicket(params: {
     }
   }
 
+  // Staff walk-in creation can inspect exact live waiting count before atomic ticket commit
+  let walkinWaitingCount: number | null = null;
+  if (params.source === 'walkin') {
+    const queueTicketsSnap = await getDocs(
+      query(collection(db, 'businesses', params.businessId, 'tickets'), where('queueId', '==', params.queueId))
+    );
+    walkinWaitingCount = queueTicketsSnap.docs.filter(
+      (d) => (d.data() as Ticket).status === 'waiting'
+    ).length;
+  }
+
   let createdTicket: Ticket | null = null;
   let queueName = '';
 
@@ -387,13 +434,31 @@ export async function createTicket(params: {
       }
       queueName = queue.name;
 
+      const displaySnap = await tx.get(
+        doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
+      );
+      if (queue.maxSize > 0) {
+        const currentWaiting =
+          walkinWaitingCount !== null
+            ? walkinWaitingCount
+            : displaySnap.exists()
+            ? Number((displaySnap.data() as PublicDisplaySnapshot).waitingCount || 0)
+            : 0;
+        if (currentWaiting >= queue.maxSize) {
+          throw new Error('queueFull');
+        }
+      }
+
       const branchSnap = await tx.get(doc(db, 'businesses', params.businessId, 'branches', queue.branchId));
       const branch = branchSnap.exists() ? (branchSnap.data() as Branch) : null;
 
-      const codeRef = doc(db, 'ticketCodes', uniqueCode);
-      const codeCheck = await tx.get(codeRef);
-      if (codeCheck.exists()) {
+      let codeCheck = await tx.get(doc(db, 'ticketCodes', uniqueCode));
+      for (let extra = 0; extra < 5 && codeCheck.exists(); extra++) {
         uniqueCode = `${prefix}${randomSuffix(4)}`;
+        codeCheck = await tx.get(doc(db, 'ticketCodes', uniqueCode));
+      }
+      if (codeCheck.exists()) {
+        throw new Error('Unable to allocate unique ticket code');
       }
 
       const ticketRef = doc(db, 'businesses', params.businessId, 'tickets', ticketId);
@@ -526,45 +591,78 @@ export async function callNextTicket(
       query(collection(db, 'businesses', businessId, 'tickets'), where('queueId', '==', queueId))
     );
     const tickets = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) }));
-    const next = sortWaitingTickets(tickets)[0];
-    if (!next) return null;
+    const waitingCandidates = sortWaitingTickets(tickets);
+    if (!waitingCandidates.length) return null;
 
     const cleanWindow = windowNumber.trim().slice(0, SCHEMA_LIMITS.MAX_WINDOW_LEN);
     const calledAt = Date.now();
+    let calledTicket: Ticket | null = null;
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', next.id), {
-      status: 'called',
-      calledAt,
-      window: cleanWindow,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const queueRef = doc(db, 'businesses', businessId, 'queues', queueId);
+      const queueSnap = await tx.get(queueRef);
+      if (!queueSnap.exists()) throw new Error('Queue not found');
+      const queue = queueSnap.data() as Queue;
+      if (queue.enabled === false || queue.status !== 'open') {
+        return;
+      }
+
+      // Read candidate tickets atomically in priority/FIFO order to avoid double-calling on concurrent staff actions
+      let chosen: Ticket | null = null;
+      let chosenCodeExists = false;
+      for (const candidate of waitingCandidates) {
+        const ticketSnap = await tx.get(doc(db, 'businesses', businessId, 'tickets', candidate.id));
+        if (!ticketSnap.exists()) continue;
+        const liveTicket = { id: ticketSnap.id, ...(ticketSnap.data() as Omit<Ticket, 'id'>) };
+        if (liveTicket.status === 'waiting' && liveTicket.queueId === queueId) {
+          const codeSnap = await tx.get(doc(db, 'ticketCodes', liveTicket.number));
+          chosen = liveTicket;
+          chosenCodeExists = codeSnap.exists();
+          break;
+        }
+      }
+
+      if (!chosen) return;
+
+      tx.update(doc(db, 'businesses', businessId, 'tickets', chosen.id), {
+        status: 'called',
+        calledAt,
+        window: cleanWindow,
+        updatedAt: serverTimestamp(),
+      });
+      if (chosenCodeExists) {
+        tx.update(doc(db, 'ticketCodes', chosen.number), {
+          status: 'called',
+          window: cleanWindow,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      tx.update(queueRef, {
+        defaultWindow: cleanWindow,
+        updatedAt: serverTimestamp(),
+      });
+
+      calledTicket = { ...chosen, status: 'called', calledAt, window: cleanWindow };
     });
-    batch.update(doc(db, 'ticketCodes', next.number), {
-      status: 'called',
-      window: cleanWindow,
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'businesses', businessId, 'queues', queueId), {
-      defaultWindow: cleanWindow,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+
+    if (!calledTicket) return null;
+    const claimed: Ticket = calledTicket;
 
     if (await isBusinessNotificationsEnabled(businessId)) {
       await createOrDedupeNotification({
         businessId,
-        ticketId: next.id,
-        customerId: next.customerId,
+        ticketId: claimed.id,
+        customerId: claimed.customerId,
         type: 'called',
         window: cleanWindow,
-        ticketNumber: next.number,
-        retriggerIfOlderThan: next.joinedAt,
+        ticketNumber: claimed.number,
+        retriggerIfOlderThan: claimed.joinedAt,
       });
     }
     await notifyQueuePositions(businessId, queueId);
     await syncPublicDisplay(businessId, queueId);
 
-    return { ...next, status: 'called', calledAt, window: cleanWindow };
+    return claimed;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -573,10 +671,21 @@ export async function callNextTicket(
 export async function recallTicket(businessId: string, ticket: Ticket): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
-    await updateDoc(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      calledAt: Date.now(),
-      updatedAt: serverTimestamp(),
+    let recalled = false;
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (live.status !== 'called' && live.status !== 'serving') return;
+      tx.update(ticketRef, {
+        calledAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      recalled = true;
     });
+
+    if (!recalled) return;
     if (await isBusinessNotificationsEnabled(businessId)) {
       await createOrDedupeNotification({
         businessId,
@@ -597,18 +706,34 @@ export async function recallTicket(businessId: string, ticket: Ticket): Promise<
 export async function startServingTicket(businessId: string, ticket: Ticket): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      status: 'serving',
-      servingAt: Date.now(),
-      updatedAt: serverTimestamp(),
+    let updatedQueueId = ticket.queueId;
+    let transitioned = false;
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (!isValidStatusTransition(live.status, 'serving', 'staff')) return;
+      const codeRef = doc(db, 'ticketCodes', live.number);
+      const codeSnap = await tx.get(codeRef);
+
+      tx.update(ticketRef, {
+        status: 'serving',
+        servingAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      if (codeSnap.exists()) {
+        tx.update(codeRef, {
+          status: 'serving',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      updatedQueueId = live.queueId;
+      transitioned = true;
     });
-    batch.update(doc(db, 'ticketCodes', ticket.number), {
-      status: 'serving',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-    await syncPublicDisplay(businessId, ticket.queueId);
+    if (transitioned) {
+      await syncPublicDisplay(businessId, updatedQueueId);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -617,22 +742,37 @@ export async function startServingTicket(businessId: string, ticket: Ticket): Pr
 export async function skipTicket(businessId: string, ticket: Ticket): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      status: 'waiting',
-      joinedAt: Date.now(),
-      calledAt: null,
-      servingAt: null,
-      window: '',
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'ticketCodes', ticket.number), {
-      status: 'waiting',
-      window: '',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+    let updatedQueueId = ticket.queueId;
+    let transitioned = false;
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (!isValidStatusTransition(live.status, 'waiting', 'staff')) return;
+      const codeRef = doc(db, 'ticketCodes', live.number);
+      const codeSnap = await tx.get(codeRef);
 
+      tx.update(ticketRef, {
+        status: 'waiting',
+        joinedAt: Date.now(),
+        calledAt: null,
+        servingAt: null,
+        window: '',
+        updatedAt: serverTimestamp(),
+      });
+      if (codeSnap.exists()) {
+        tx.update(codeRef, {
+          status: 'waiting',
+          window: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      updatedQueueId = live.queueId;
+      transitioned = true;
+    });
+
+    if (!transitioned) return;
     await createOrDedupeNotification({
       businessId,
       ticketId: ticket.id,
@@ -641,8 +781,8 @@ export async function skipTicket(businessId: string, ticket: Ticket): Promise<vo
       ticketNumber: ticket.number,
       allowRepeat: true,
     });
-    await notifyQueuePositions(businessId, ticket.queueId);
-    await syncPublicDisplay(businessId, ticket.queueId);
+    await notifyQueuePositions(businessId, updatedQueueId);
+    await syncPublicDisplay(businessId, updatedQueueId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -651,18 +791,33 @@ export async function skipTicket(businessId: string, ticket: Ticket): Promise<vo
 export async function completeTicket(businessId: string, ticket: Ticket): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      status: 'completed',
-      completedAt: Date.now(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'ticketCodes', ticket.number), {
-      status: 'completed',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+    let updatedQueueId = ticket.queueId;
+    let transitioned = false;
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (!isValidStatusTransition(live.status, 'completed', 'staff')) return;
+      const codeRef = doc(db, 'ticketCodes', live.number);
+      const codeSnap = await tx.get(codeRef);
 
+      tx.update(ticketRef, {
+        status: 'completed',
+        completedAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      if (codeSnap.exists()) {
+        tx.update(codeRef, {
+          status: 'completed',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      updatedQueueId = live.queueId;
+      transitioned = true;
+    });
+
+    if (!transitioned) return;
     await createOrDedupeNotification({
       businessId,
       ticketId: ticket.id,
@@ -670,7 +825,7 @@ export async function completeTicket(businessId: string, ticket: Ticket): Promis
       type: 'completed',
       ticketNumber: ticket.number,
     });
-    await syncPublicDisplay(businessId, ticket.queueId);
+    await syncPublicDisplay(businessId, updatedQueueId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -682,21 +837,39 @@ export async function cancelTicket(
   asStaff = false
 ): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
+  let updatedQueueId = ticket.queueId;
+  let transitioned = false;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      status: 'cancelled',
-      cancelledAt: Date.now(),
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (!isValidStatusTransition(live.status, 'cancelled', asStaff ? 'staff' : 'customer')) {
+        return;
+      }
+      const codeRef = doc(db, 'ticketCodes', live.number);
+      const codeSnap = await tx.get(codeRef);
+
+      tx.update(ticketRef, {
+        status: 'cancelled',
+        cancelledAt: Date.now(),
+        updatedAt: serverTimestamp(),
+      });
+      if (codeSnap.exists()) {
+        tx.update(codeRef, {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      updatedQueueId = live.queueId;
+      transitioned = true;
     });
-    batch.update(doc(db, 'ticketCodes', ticket.number), {
-      status: 'cancelled',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+
+  if (!transitioned) return;
 
   try {
     await createOrDedupeNotification({
@@ -708,8 +881,8 @@ export async function cancelTicket(
     });
 
     if (asStaff) {
-      await notifyQueuePositions(businessId, ticket.queueId);
-      await syncPublicDisplay(businessId, ticket.queueId);
+      await notifyQueuePositions(businessId, updatedQueueId);
+      await syncPublicDisplay(businessId, updatedQueueId);
     }
   } catch (secondaryError) {
     console.warn('Secondary post-cancel sync warning (ticket already cancelled):', secondaryError);
@@ -721,25 +894,60 @@ export async function moveTicketToQueue(
   ticket: Ticket,
   newQueue: Queue
 ): Promise<void> {
+  if (newQueue.businessId !== businessId) {
+    throw new Error('Cross-business queue move is not allowed');
+  }
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
-  const oldQueueId = ticket.queueId;
+  let oldQueueId = ticket.queueId;
+  let transitioned = false;
+
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', businessId, 'tickets', ticket.id), {
-      queueId: newQueue.id,
-      branchId: newQueue.branchId,
-      status: 'waiting',
-      joinedAt: Date.now(),
-      calledAt: null,
-      window: '',
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
+      const newQueueRef = doc(db, 'businesses', businessId, 'queues', newQueue.id);
+      const newBranchRef = doc(db, 'businesses', businessId, 'branches', newQueue.branchId);
+      const [ticketSnap, newQueueSnap, newBranchSnap] = await Promise.all([
+        tx.get(ticketRef),
+        tx.get(newQueueRef),
+        tx.get(newBranchRef),
+      ]);
+      if (!ticketSnap.exists() || !newQueueSnap.exists()) return;
+
+      const liveTicket = ticketSnap.data() as Ticket;
+      if (liveTicket.status !== 'waiting' && liveTicket.status !== 'called') return;
+      const liveNewQueue = newQueueSnap.data() as Queue;
+      const newBranch = newBranchSnap.exists() ? (newBranchSnap.data() as Branch) : null;
+      const codeRef = doc(db, 'ticketCodes', liveTicket.number);
+      const codeSnap = await tx.get(codeRef);
+
+      oldQueueId = liveTicket.queueId;
+
+      tx.update(ticketRef, {
+        queueId: newQueue.id,
+        branchId: liveNewQueue.branchId,
+        status: 'waiting',
+        joinedAt: Date.now(),
+        calledAt: null,
+        servingAt: null,
+        window: '',
+        updatedAt: serverTimestamp(),
+      });
+      if (codeSnap.exists()) {
+        tx.update(codeRef, {
+          queueId: newQueue.id,
+          branchName: (newBranch?.name || '').slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
+          branchNameAr: (newBranch?.nameAr || '').slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
+          queueName: liveNewQueue.name.slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
+          queueNameAr: (liveNewQueue.nameAr || '').slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
+          status: 'waiting',
+          window: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      transitioned = true;
     });
-    batch.update(doc(db, 'ticketCodes', ticket.number), {
-      status: 'waiting',
-      window: '',
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+
+    if (!transitioned) return;
     await Promise.all([
       notifyQueuePositions(businessId, oldQueueId),
       notifyQueuePositions(businessId, newQueue.id),
@@ -759,16 +967,22 @@ export async function setTicketPriority(
 ): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticketId}`;
   try {
-    await updateDoc(doc(db, 'businesses', businessId, 'tickets', ticketId), {
-      priority,
-      updatedAt: serverTimestamp(),
-    });
     let resolvedQueueId = queueId;
-    if (!resolvedQueueId) {
-      const snap = await getDoc(doc(db, 'businesses', businessId, 'tickets', ticketId));
-      resolvedQueueId = snap.exists() ? (snap.data() as Ticket).queueId : undefined;
-    }
-    if (resolvedQueueId) {
+    let updated = false;
+    await runTransaction(db, async (tx) => {
+      const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticketId);
+      const snap = await tx.get(ticketRef);
+      if (!snap.exists()) return;
+      const live = snap.data() as Ticket;
+      if (live.status !== 'waiting') return;
+      resolvedQueueId = live.queueId;
+      tx.update(ticketRef, {
+        priority,
+        updatedAt: serverTimestamp(),
+      });
+      updated = true;
+    });
+    if (updated && resolvedQueueId) {
       await Promise.all([
         notifyQueuePositions(businessId, resolvedQueueId),
         syncPublicDisplay(businessId, resolvedQueueId),

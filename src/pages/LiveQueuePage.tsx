@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AdminLayout } from '../layouts/AdminLayout';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -34,6 +34,10 @@ export const LiveQueuePage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'active' | 'waiting' | 'all'>('active');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortMode, setSortMode] = useState<'priority' | 'oldest' | 'newest'>('priority');
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [busyTicketIds, setBusyTicketIds] = useState<string[]>([]);
+  const queueBusyRef = useRef(false);
+  const busyTicketsRef = useRef<Set<string>>(new Set());
   const [, setTick] = useState(0);
 
   useEffect(() => {
@@ -58,8 +62,23 @@ export const LiveQueuePage: React.FC = () => {
     ? sortWaitingTickets(tickets.filter((tk) => tk.queueId === selectedQueue.id))
     : [];
 
+  const runTicketAction = async (ticketId: string, fn: () => Promise<void>) => {
+    if (busyTicketsRef.current.has(ticketId)) return;
+    busyTicketsRef.current.add(ticketId);
+    setBusyTicketIds(Array.from(busyTicketsRef.current));
+    try {
+      await fn();
+    } catch (err) {
+      console.error('Ticket action failed:', err);
+      toast(t('operationFailed'), 'error');
+    } finally {
+      busyTicketsRef.current.delete(ticketId);
+      setBusyTicketIds(Array.from(busyTicketsRef.current));
+    }
+  };
+
   const handleCallNext = async () => {
-    if (!business?.id || !selectedQueue) return;
+    if (!business?.id || !selectedQueue || queueBusyRef.current) return;
     const windowNumber = await promptDialog({
       title: t('callNextTitle'),
       label: t('windowNumber'),
@@ -67,24 +86,45 @@ export const LiveQueuePage: React.FC = () => {
       defaultValue: selectedQueue.defaultWindow || '',
     });
     if (windowNumber === null) return;
-    const called = await callNextTicket(business.id, selectedQueue.id, windowNumber);
-    if (called) {
-      toast(`${t('callNext')}: ${called.number}`, 'success');
-    } else {
-      toast(t('noWaitingTicket'), 'warning');
+    if (queueBusyRef.current) return;
+    queueBusyRef.current = true;
+    setQueueBusy(true);
+    try {
+      const called = await callNextTicket(business.id, selectedQueue.id, windowNumber);
+      if (called) {
+        toast(`${t('callNext')}: ${called.number}`, 'success');
+      } else {
+        toast(t('noWaitingTicket'), 'warning');
+      }
+    } catch (err) {
+      console.error('Call next failed:', err);
+      toast(t('operationFailed'), 'error');
+    } finally {
+      queueBusyRef.current = false;
+      setQueueBusy(false);
     }
   };
 
   const handleToggleQueueStatus = async () => {
-    if (!business?.id || !selectedQueue) return;
-    const nextStatus = selectedQueue.status === 'open' ? 'paused' : 'open';
-    await updateQueue(business.id, selectedQueue.id, { status: nextStatus });
-    await notifyQueueStatusChange(business.id, selectedQueue, nextStatus);
-    toast(nextStatus === 'open' ? t('resumeQueue') : t('pauseQueue'), 'success');
+    if (!business?.id || !selectedQueue || queueBusyRef.current) return;
+    queueBusyRef.current = true;
+    setQueueBusy(true);
+    try {
+      const nextStatus = selectedQueue.status === 'open' ? 'paused' : 'open';
+      await updateQueue(business.id, selectedQueue.id, { status: nextStatus });
+      await notifyQueueStatusChange(business.id, selectedQueue, nextStatus);
+      toast(nextStatus === 'open' ? t('resumeQueue') : t('pauseQueue'), 'success');
+    } catch (err) {
+      console.error('Queue status toggle failed:', err);
+      toast(t('operationFailed'), 'error');
+    } finally {
+      queueBusyRef.current = false;
+      setQueueBusy(false);
+    }
   };
 
   const handleMove = async (tk: Ticket) => {
-    if (!business?.id) return;
+    if (!business?.id || busyTicketsRef.current.has(tk.id)) return;
     const options = queues
       .filter((q) => q.id !== tk.queueId)
       .map((q) => ({ value: q.id, label: lang === 'ar' && q.nameAr ? q.nameAr : q.name }));
@@ -100,20 +140,24 @@ export const LiveQueuePage: React.FC = () => {
     if (!targetId) return;
     const targetQueue = queues.find((q) => q.id === targetId);
     if (!targetQueue) return;
-    await moveTicketToQueue(business.id, tk, targetQueue);
-    toast(t('moveTicket'), 'success');
+    await runTicketAction(tk.id, async () => {
+      await moveTicketToQueue(business.id, tk, targetQueue);
+      toast(t('moveTicket'), 'success');
+    });
   };
 
   const handleCancel = async (tk: Ticket) => {
-    if (!business?.id) return;
+    if (!business?.id || busyTicketsRef.current.has(tk.id)) return;
     const ok = await confirmDialog({
       message: t('areYouSure'),
       confirmLabel: t('cancel'),
       danger: true,
     });
     if (!ok) return;
-    await cancelTicket(business.id, tk, true);
-    toast(t('cancel'), 'warning');
+    await runTicketAction(tk.id, async () => {
+      await cancelTicket(business.id, tk, true);
+      toast(t('cancel'), 'warning');
+    });
   };
 
   const queueById = new Map(queues.map((q) => [q.id, q]));
@@ -226,6 +270,7 @@ export const LiveQueuePage: React.FC = () => {
               type="button"
               className="btn btn--primary"
               disabled={
+                queueBusy ||
                 selectedQueue.enabled === false ||
                 selectedQueue.status !== 'open' ||
                 heroWaiting.length === 0
@@ -238,7 +283,7 @@ export const LiveQueuePage: React.FC = () => {
             <button
               type="button"
               className="btn btn--secondary"
-              disabled={selectedQueue.enabled === false}
+              disabled={queueBusy || selectedQueue.enabled === false}
               onClick={handleToggleQueueStatus}
             >
               <span className="material-symbols-rounded">
@@ -353,112 +398,143 @@ export const LiveQueuePage: React.FC = () => {
                 <span className={`badge badge--${tk.status}`}>{t(tk.status)}</span>
 
                 <div className="ticket-row__actions">
-                  {tk.status === 'waiting' && business?.id && (
-                    <>
-                      <button
-                        type="button"
-                        className={`icon-btn icon-btn--priority ${tk.priority ? 'is-active' : ''}`}
-                        title={t('priority')}
-                        onClick={() => setTicketPriority(business.id, tk.id, !tk.priority, tk.queueId)}
-                      >
-                        <span className="material-symbols-rounded">bolt</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('moveTicket')}
-                        onClick={() => handleMove(tk)}
-                      >
-                        <span className="material-symbols-rounded">move_up</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('cancel')}
-                        onClick={() => handleCancel(tk)}
-                      >
-                        <span className="material-symbols-rounded">close</span>
-                      </button>
-                    </>
-                  )}
+                  {(() => {
+                    const rowBusy = busyTicketIds.includes(tk.id);
+                    return (
+                      <>
+                        {tk.status === 'waiting' && business?.id && (
+                          <>
+                            <button
+                              type="button"
+                              className={`icon-btn icon-btn--priority ${tk.priority ? 'is-active' : ''}`}
+                              title={t('priority')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, () =>
+                                  setTicketPriority(business.id, tk.id, !tk.priority, tk.queueId)
+                                )
+                              }
+                            >
+                              <span className="material-symbols-rounded">bolt</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('moveTicket')}
+                              disabled={rowBusy}
+                              onClick={() => handleMove(tk)}
+                            >
+                              <span className="material-symbols-rounded">move_up</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('cancel')}
+                              disabled={rowBusy}
+                              onClick={() => handleCancel(tk)}
+                            >
+                              <span className="material-symbols-rounded">close</span>
+                            </button>
+                          </>
+                        )}
 
-                  {tk.status === 'called' && business?.id && (
-                    <>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('startServing')}
-                        onClick={() => startServingTicket(business.id, tk)}
-                      >
-                        <span className="material-symbols-rounded">play_circle</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('recall')}
-                        onClick={async () => {
-                          await recallTicket(business.id, tk);
-                          toast(t('recall'), 'info');
-                        }}
-                      >
-                        <span className="material-symbols-rounded">replay</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('skip')}
-                        onClick={async () => {
-                          await skipTicket(business.id, tk);
-                          toast(t('skip'), 'warning');
-                        }}
-                      >
-                        <span className="material-symbols-rounded">skip_next</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('cancel')}
-                        onClick={() => handleCancel(tk)}
-                      >
-                        <span className="material-symbols-rounded">close</span>
-                      </button>
-                    </>
-                  )}
+                        {tk.status === 'called' && business?.id && (
+                          <>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('startServing')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, () => startServingTicket(business.id, tk))
+                              }
+                            >
+                              <span className="material-symbols-rounded">play_circle</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('recall')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, async () => {
+                                  await recallTicket(business.id, tk);
+                                  toast(t('recall'), 'info');
+                                })
+                              }
+                            >
+                              <span className="material-symbols-rounded">replay</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('skip')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, async () => {
+                                  await skipTicket(business.id, tk);
+                                  toast(t('skip'), 'warning');
+                                })
+                              }
+                            >
+                              <span className="material-symbols-rounded">skip_next</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('cancel')}
+                              disabled={rowBusy}
+                              onClick={() => handleCancel(tk)}
+                            >
+                              <span className="material-symbols-rounded">close</span>
+                            </button>
+                          </>
+                        )}
 
-                  {tk.status === 'serving' && business?.id && (
-                    <>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('finish')}
-                        onClick={async () => {
-                          await completeTicket(business.id, tk);
-                          toast(t('finish'), 'success');
-                        }}
-                      >
-                        <span className="material-symbols-rounded">task_alt</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('recall')}
-                        onClick={async () => {
-                          await recallTicket(business.id, tk);
-                          toast(t('recall'), 'info');
-                        }}
-                      >
-                        <span className="material-symbols-rounded">replay</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('cancel')}
-                        onClick={() => handleCancel(tk)}
-                      >
-                        <span className="material-symbols-rounded">close</span>
-                      </button>
-                    </>
-                  )}
+                        {tk.status === 'serving' && business?.id && (
+                          <>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('finish')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, async () => {
+                                  await completeTicket(business.id, tk);
+                                  toast(t('finish'), 'success');
+                                })
+                              }
+                            >
+                              <span className="material-symbols-rounded">task_alt</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('recall')}
+                              disabled={rowBusy}
+                              onClick={() =>
+                                runTicketAction(tk.id, async () => {
+                                  await recallTicket(business.id, tk);
+                                  toast(t('recall'), 'info');
+                                })
+                              }
+                            >
+                              <span className="material-symbols-rounded">replay</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title={t('cancel')}
+                              disabled={rowBusy}
+                              onClick={() => handleCancel(tk)}
+                            >
+                              <span className="material-symbols-rounded">close</span>
+                            </button>
+                          </>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             );

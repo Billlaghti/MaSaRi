@@ -10,11 +10,13 @@ import {
 } from '../services/businessService';
 import {
   computeQueueStats,
+  isValidStatusTransition,
   positionInQueue,
   sortActiveTickets,
   sortWaitingTickets,
 } from '../services/queueService';
 import {
+  deriveWaitingPositionFromNotifications,
   describeNotification,
   deterministicNotificationId,
   extractNewlyArrivedNotifications,
@@ -244,6 +246,26 @@ describe('Queue ticket sorting, stats, and positioning', () => {
     expect(estimateWaitMinutes(3, 6)).toBe(18);
     expect(estimateWaitMinutes(0, 6)).toBe(1);
   });
+
+  it('enforces valid ticket status transitions for staff and customers', () => {
+    expect(isValidStatusTransition('waiting', 'called', 'staff')).toBe(true);
+    expect(isValidStatusTransition('called', 'serving', 'staff')).toBe(true);
+    expect(isValidStatusTransition('called', 'completed', 'staff')).toBe(true);
+    expect(isValidStatusTransition('serving', 'completed', 'staff')).toBe(true);
+    expect(isValidStatusTransition('called', 'waiting', 'staff')).toBe(true);
+
+    // Invalid shortcuts or terminal re-openings must be rejected
+    expect(isValidStatusTransition('waiting', 'serving', 'staff')).toBe(false);
+    expect(isValidStatusTransition('waiting', 'completed', 'staff')).toBe(false);
+    expect(isValidStatusTransition('completed', 'waiting', 'staff')).toBe(false);
+    expect(isValidStatusTransition('cancelled', 'called', 'staff')).toBe(false);
+
+    // Customers may only cancel while waiting or called
+    expect(isValidStatusTransition('waiting', 'cancelled', 'customer')).toBe(true);
+    expect(isValidStatusTransition('called', 'cancelled', 'customer')).toBe(true);
+    expect(isValidStatusTransition('serving', 'cancelled', 'customer')).toBe(false);
+    expect(isValidStatusTransition('waiting', 'called', 'customer')).toBe(false);
+  });
 });
 
 describe('Notifications deduplication, real-time detection & localization', () => {
@@ -376,6 +398,58 @@ describe('Notifications deduplication, real-time detection & localization', () =
     markNotificationAlerted(key);
     expect(wasNotificationRecentlyAlerted(key)).toBe(true);
     expect(getBrowserNotificationPermission()).toBe('unsupported');
+  });
+
+  it('derives accurate customer waiting position from notification stream including skip resets', () => {
+    const base: NotificationRecord[] = [
+      {
+        id: 'tk1_oneAhead',
+        businessId: 'biz_1',
+        ticketId: 'tk1',
+        type: 'oneAhead',
+        position: 1,
+        read: false,
+        pushSent: false,
+        timestamp: 3000,
+      },
+      {
+        id: 'tk1_twoAhead',
+        businessId: 'biz_1',
+        ticketId: 'tk1',
+        type: 'twoAhead',
+        position: 2,
+        read: false,
+        pushSent: false,
+        timestamp: 2000,
+      },
+      {
+        id: 'tk1_created',
+        businessId: 'biz_1',
+        ticketId: 'tk1',
+        type: 'created',
+        position: 5,
+        read: false,
+        pushSent: false,
+        timestamp: 1000,
+      },
+    ];
+    expect(deriveWaitingPositionFromNotifications(base, 9)).toBe(1);
+
+    // After a ticket is skipped at ts=4000, stale pre-skip proximity alerts are ignored and fallback applies
+    const afterSkip: NotificationRecord[] = [
+      {
+        id: 'tk1_skipped',
+        businessId: 'biz_1',
+        ticketId: 'tk1',
+        type: 'skipped',
+        read: false,
+        pushSent: false,
+        timestamp: 4000,
+      },
+      ...base,
+    ];
+    expect(deriveWaitingPositionFromNotifications(afterSkip, 4)).toBe(4);
+    expect(deriveWaitingPositionFromNotifications([], 3)).toBe(3);
   });
 });
 

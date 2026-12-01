@@ -76,13 +76,13 @@ export async function updateBusinessProfile(
     if (typeof patch.businessNameAr === 'string') {
       clean.businessNameAr = patch.businessNameAr.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
     }
-    if (typeof patch.defaultAvgServiceMin === 'number') {
+    if (typeof patch.defaultAvgServiceMin === 'number' && Number.isFinite(patch.defaultAvgServiceMin)) {
       clean.defaultAvgServiceMin = Math.min(
         SCHEMA_LIMITS.MAX_AVG_SERVICE_MIN,
         Math.max(SCHEMA_LIMITS.MIN_AVG_SERVICE_MIN, Math.round(patch.defaultAvgServiceMin))
       );
     }
-    if (typeof patch.defaultMaxQueueSize === 'number') {
+    if (typeof patch.defaultMaxQueueSize === 'number' && Number.isFinite(patch.defaultMaxQueueSize)) {
       clean.defaultMaxQueueSize = Math.min(
         SCHEMA_LIMITS.MAX_QUEUE_SIZE,
         Math.max(SCHEMA_LIMITS.MIN_QUEUE_SIZE, Math.round(patch.defaultMaxQueueSize))
@@ -150,7 +150,10 @@ export function subscribeBranches(
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Branch, 'id'>) }));
       cb(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -232,7 +235,10 @@ export function subscribeQueues(
       const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Queue, 'id'>) }));
       cb(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      if (!auth.currentUser) return;
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   );
 }
 
@@ -268,8 +274,14 @@ export async function createQueue(
     name: input.name.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
     nameAr: (input.nameAr || '').trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
     prefix: input.prefix.trim().toUpperCase().slice(0, SCHEMA_LIMITS.MAX_PREFIX_LEN) || 'A',
-    avgServiceMin: Math.min(SCHEMA_LIMITS.MAX_AVG_SERVICE_MIN, Math.max(SCHEMA_LIMITS.MIN_AVG_SERVICE_MIN, Math.round(input.avgServiceMin))),
-    maxSize: Math.min(SCHEMA_LIMITS.MAX_QUEUE_SIZE, Math.max(SCHEMA_LIMITS.MIN_QUEUE_SIZE, Math.round(input.maxSize))),
+    avgServiceMin: Math.min(
+      SCHEMA_LIMITS.MAX_AVG_SERVICE_MIN,
+      Math.max(SCHEMA_LIMITS.MIN_AVG_SERVICE_MIN, Math.round(Number.isFinite(input.avgServiceMin) ? input.avgServiceMin : 5))
+    ),
+    maxSize: Math.min(
+      SCHEMA_LIMITS.MAX_QUEUE_SIZE,
+      Math.max(SCHEMA_LIMITS.MIN_QUEUE_SIZE, Math.round(Number.isFinite(input.maxSize) ? input.maxSize : 50))
+    ),
     status: 'open' as const,
     enabled: input.enabled,
     ticketCounter: 0,
@@ -292,14 +304,14 @@ export async function updateQueue(
 ): Promise<void> {
   const path = `businesses/${businessId}/queues/${queueId}`;
   const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
-  if (typeof patch.branchId === 'string') clean.branchId = patch.branchId;
+  if (typeof patch.branchId === 'string' && patch.branchId.trim()) clean.branchId = patch.branchId.trim();
   if (typeof patch.name === 'string') clean.name = patch.name.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
   if (typeof patch.nameAr === 'string') clean.nameAr = patch.nameAr.trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
-  if (typeof patch.prefix === 'string') clean.prefix = patch.prefix.trim().toUpperCase().slice(0, SCHEMA_LIMITS.MAX_PREFIX_LEN);
-  if (typeof patch.avgServiceMin === 'number') {
+  if (typeof patch.prefix === 'string') clean.prefix = patch.prefix.trim().toUpperCase().slice(0, SCHEMA_LIMITS.MAX_PREFIX_LEN) || 'A';
+  if (typeof patch.avgServiceMin === 'number' && Number.isFinite(patch.avgServiceMin)) {
     clean.avgServiceMin = Math.min(SCHEMA_LIMITS.MAX_AVG_SERVICE_MIN, Math.max(SCHEMA_LIMITS.MIN_AVG_SERVICE_MIN, Math.round(patch.avgServiceMin)));
   }
-  if (typeof patch.maxSize === 'number') {
+  if (typeof patch.maxSize === 'number' && Number.isFinite(patch.maxSize)) {
     clean.maxSize = Math.min(SCHEMA_LIMITS.MAX_QUEUE_SIZE, Math.max(SCHEMA_LIMITS.MIN_QUEUE_SIZE, Math.round(patch.maxSize)));
   }
   if (patch.status === 'open' || patch.status === 'paused') clean.status = patch.status;
@@ -317,6 +329,7 @@ export async function deleteQueue(businessId: string, queueId: string): Promise<
   const path = `businesses/${businessId}/queues/${queueId}`;
   try {
     await deleteDoc(doc(db, 'businesses', businessId, 'queues', queueId));
+    await deleteDoc(doc(db, 'businesses', businessId, 'publicDisplay', queueId)).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

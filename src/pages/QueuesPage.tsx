@@ -84,7 +84,7 @@ export const QueuesPage: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!business?.id || !branchId || !name.trim()) return;
+    if (!business?.id || !branchId || !name.trim() || saving) return;
     setSaving(true);
     try {
       if (editing) {
@@ -112,6 +112,9 @@ export const QueuesPage: React.FC = () => {
       }
       toast(t('savedSuccessfully'), 'success');
       setModalOpen(false);
+    } catch (err) {
+      console.error('Queue save failed:', err);
+      toast(t('operationFailed'), 'error');
     } finally {
       setSaving(false);
     }
@@ -119,16 +122,26 @@ export const QueuesPage: React.FC = () => {
 
   const handleStatusToggle = async (q: Queue, nextStatus: 'open' | 'paused') => {
     if (!business?.id) return;
-    await updateQueue(business.id, q.id, { status: nextStatus });
-    await notifyQueueStatusChange(business.id, q, nextStatus);
-    toast(nextStatus === 'open' ? t('resumeQueue') : t('pauseQueue'), 'success');
+    try {
+      await updateQueue(business.id, q.id, { status: nextStatus });
+      await notifyQueueStatusChange(business.id, q, nextStatus);
+      toast(nextStatus === 'open' ? t('resumeQueue') : t('pauseQueue'), 'success');
+    } catch (err) {
+      console.error('Queue status toggle failed:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const handleToggleEnabled = async (q: Queue) => {
     if (!business?.id) return;
-    const nextEnabled = q.enabled === false;
-    await updateQueue(business.id, q.id, { enabled: nextEnabled });
-    await syncPublicDisplay(business.id, q.id);
+    try {
+      const nextEnabled = q.enabled === false;
+      await updateQueue(business.id, q.id, { enabled: nextEnabled });
+      await syncPublicDisplay(business.id, q.id);
+    } catch (err) {
+      console.error('Queue toggle enabled failed:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const handleDelete = async (q: Queue) => {
@@ -139,8 +152,13 @@ export const QueuesPage: React.FC = () => {
       danger: true,
     });
     if (!ok) return;
-    await deleteQueue(business.id, q.id);
-    toast(t('deletedSuccessfully'), 'success');
+    try {
+      await deleteQueue(business.id, q.id);
+      toast(t('deletedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Queue delete failed:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const branchById = new Map(branches.map((b) => [b.id, b]));

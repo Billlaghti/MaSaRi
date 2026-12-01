@@ -317,3 +317,23 @@ export function describeNotification(
     message,
   };
 }
+
+export function deriveWaitingPositionFromNotifications(
+  notifications: NotificationRecord[],
+  fallbackWaitingCount?: number
+): number {
+  const latestSkippedTs = notifications.find((n) => n.type === 'skipped')?.timestamp || 0;
+  const oneAhead = notifications.find((n) => n.type === 'oneAhead' && n.timestamp > latestSkippedTs);
+  if (oneAhead) return 1;
+  const twoAhead = notifications.find((n) => n.type === 'twoAhead' && n.timestamp > latestSkippedTs);
+  if (twoAhead) return 2;
+  const created = notifications.find((n) => n.type === 'created' && n.timestamp > latestSkippedTs);
+  if (created && typeof created.position === 'number' && created.position > 0) {
+    return created.position;
+  }
+  if (typeof fallbackWaitingCount === 'number' && fallbackWaitingCount > 0) {
+    return fallbackWaitingCount;
+  }
+  return 0;
+}
+

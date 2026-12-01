@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
@@ -13,6 +13,7 @@ import {
   getBrowserNotificationPermission,
   registerWebPushToken,
 } from '../services/messagingService';
+import { deriveWaitingPositionFromNotifications } from '../services/notificationService';
 import {
   cancelTicket,
   getTicket,
@@ -52,10 +53,13 @@ export const CustomerDashboardPage: React.FC = () => {
   const [loadingTickets, setLoadingTickets] = useState(true);
   const [activePosition, setActivePosition] = useState<number>(0);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [browserPerm, setBrowserPerm] = useState(() => getBrowserNotificationPermission());
+  const loadSeqRef = useRef(0);
 
   const loadTicketDetails = useCallback(
     async (refs: UserTicketRef[]) => {
+      const seq = ++loadSeqRef.current;
       if (!refs.length) {
         setDetailed([]);
         setLoadingTickets(false);
@@ -107,17 +111,27 @@ export const CustomerDashboardPage: React.FC = () => {
             });
           }
         }
+        if (seq !== loadSeqRef.current) return;
         rows.sort((a, b) => b.ticket.joinedAt - a.ticket.joinedAt);
         setDetailed(rows);
       } finally {
-        setLoadingTickets(false);
+        if (seq === loadSeqRef.current) {
+          setLoadingTickets(false);
+        }
       }
     },
     [lang]
   );
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser) {
+      loadSeqRef.current += 1;
+      setTicketRefs([]);
+      setDetailed([]);
+      setActivePosition(0);
+      setLoadingTickets(false);
+      return;
+    }
     return subscribeCustomerTicketRefs(firebaseUser.uid, (refs) => {
       setTicketRefs(refs);
       loadTicketDetails(refs);
@@ -139,16 +153,29 @@ export const CustomerDashboardPage: React.FC = () => {
   const currentActiveQueueId = currentActive?.ticket.queueId || '';
   const currentActiveStatus = currentActive?.ticket.status || '';
 
+  const activeNotifsRef = useRef(customerNotifications);
+  activeNotifsRef.current = customerNotifications.filter((n) => n.ticketId === currentActiveId);
+
   useEffect(() => {
     if (!currentActiveId || !currentActiveBizId || !currentActiveQueueId) {
       setActivePosition(0);
       return;
     }
+    if (currentActiveStatus === 'waiting') {
+      const notifPos = deriveWaitingPositionFromNotifications(activeNotifsRef.current);
+      if (notifPos > 0) setActivePosition(notifPos);
+    } else {
+      setActivePosition(0);
+    }
+
     const unsubTicket = subscribeTicket(
       currentActiveBizId,
       currentActiveId,
       (updatedSelf) => {
-        if (updatedSelf && updatedSelf.status !== currentActiveStatus) {
+        if (
+          updatedSelf &&
+          (updatedSelf.status !== currentActiveStatus || updatedSelf.queueId !== currentActiveQueueId)
+        ) {
           loadTicketDetails(ticketRefs);
         }
       },
@@ -159,7 +186,11 @@ export const CustomerDashboardPage: React.FC = () => {
       currentActiveQueueId,
       (snapshot) => {
         if (currentActiveStatus === 'waiting') {
-          setActivePosition(Math.max(1, snapshot?.waitingCount || 1));
+          const derived = deriveWaitingPositionFromNotifications(
+            activeNotifsRef.current,
+            snapshot?.waitingCount
+          );
+          setActivePosition(Math.max(1, derived || 1));
         } else {
           setActivePosition(0);
         }
@@ -174,6 +205,7 @@ export const CustomerDashboardPage: React.FC = () => {
     currentActiveBizId,
     currentActiveQueueId,
     currentActiveStatus,
+    latestNotifTimestamp,
     ticketRefs,
     loadTicketDetails,
   ]);
@@ -187,9 +219,14 @@ export const CustomerDashboardPage: React.FC = () => {
       confirmLabel: t('save'),
     });
     if (nextPhone === null) return;
-    await updateCustomerContact(firebaseUser.uid, { phone: nextPhone });
-    await refreshProfile();
-    toast(t('savedSuccessfully'), 'success');
+    try {
+      await updateCustomerContact(firebaseUser.uid, { phone: nextPhone });
+      await refreshProfile();
+      toast(t('savedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Failed to update phone:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const handleTogglePreference = async (
@@ -197,30 +234,41 @@ export const CustomerDashboardPage: React.FC = () => {
     nextValue: boolean
   ) => {
     if (!firebaseUser) return;
-    await updateCustomerContact(firebaseUser.uid, { [field]: nextValue });
-    await refreshProfile();
-    toast(t('savedSuccessfully'), 'success');
+    try {
+      await updateCustomerContact(firebaseUser.uid, { [field]: nextValue });
+      await refreshProfile();
+      toast(t('savedSuccessfully'), 'success');
+    } catch (err) {
+      console.error('Failed to update preference:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const handleEnablePush = async () => {
     if (!firebaseUser) return;
-    const res = await registerWebPushToken(firebaseUser.uid);
-    setBrowserPerm(getBrowserNotificationPermission());
-    if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
-    else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
-      toast(t('browserNotificationsEnabled'), 'success', 4500);
-    } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
-    else toast(t('pushNotificationsUnsupported'), 'warning');
+    try {
+      const res = await registerWebPushToken(firebaseUser.uid);
+      setBrowserPerm(getBrowserNotificationPermission());
+      if (res.status === 'enabled') toast(t('pushNotificationsEnabled'), 'success');
+      else if (res.status === 'browser_enabled_no_vapid' || res.status === 'browser_enabled_fcm_unavailable') {
+        toast(t('browserNotificationsEnabled'), 'success', 4500);
+      } else if (res.status === 'denied') toast(t('pushNotificationsBlocked'), 'warning');
+      else toast(t('pushNotificationsUnsupported'), 'warning');
+    } catch (err) {
+      console.error('Failed to enable push:', err);
+      toast(t('operationFailed'), 'error');
+    }
   };
 
   const handleCancelCurrent = async () => {
-    if (!currentActive) return;
+    if (!currentActive || cancelling) return;
     const ok = await confirmDialog({
       message: t('areYouSure'),
       confirmLabel: t('yes'),
       danger: true,
     });
     if (!ok) return;
+    setCancelling(true);
     try {
       await cancelTicket(currentActive.ticket.businessId, currentActive.ticket, false);
       toast(t('ticketCancelled'), 'success');
@@ -228,6 +276,8 @@ export const CustomerDashboardPage: React.FC = () => {
     } catch (err) {
       console.error('Unable to cancel ticket:', err);
       toast(t('unableToCancelTicket') || 'Unable to cancel ticket', 'error');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -407,6 +457,7 @@ export const CustomerDashboardPage: React.FC = () => {
                 type="button"
                 className="btn btn--ghost"
                 style={{ flex: 1 }}
+                disabled={cancelling}
                 onClick={handleCancelCurrent}
               >
                 <span className="material-symbols-rounded">close</span>

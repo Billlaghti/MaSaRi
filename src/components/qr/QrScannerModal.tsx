@@ -23,6 +23,15 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [initializing, setInitializing] = useState(true);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onDetectedRef = useRef(onDetected);
+  onDetectedRef.current = onDetected;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const tRef = useRef(t);
+  tRef.current = t;
+
   useEffect(() => {
     if (!open) return;
 
@@ -41,8 +50,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
     const startCamera = async () => {
       setInitializing(true);
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        onError(t('noCameraFound'));
-        onClose();
+        onErrorRef.current(tRef.current('noCameraFound'));
+        onCloseRef.current();
         return;
       }
 
@@ -53,11 +62,11 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       } catch (err) {
         const name = err instanceof Error ? err.name : '';
         if (name === 'NotAllowedError' || name === 'SecurityError') {
-          onError(t('cameraPermissionDenied'));
+          onErrorRef.current(tRef.current('cameraPermissionDenied'));
         } else {
-          onError(t('noCameraFound'));
+          onErrorRef.current(tRef.current('noCameraFound'));
         }
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -67,7 +76,10 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
       }
 
       const video = videoRef.current;
-      if (!video) return;
+      if (!video) {
+        cleanup();
+        return;
+      }
       video.srcObject = stream;
       await video.play().catch(() => undefined);
       setInitializing(false);
@@ -89,23 +101,23 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
             if (decoded?.data) {
               const parsed = parseTicketQrPayload(decoded.data);
               if ('error' in parsed) {
-                onError(t('invalidQrFormat'));
-                onClose();
+                onErrorRef.current(tRef.current('invalidQrFormat'));
+                onCloseRef.current();
                 return;
               }
               try {
                 const found = await findTicketByCode(parsed.ticketId);
                 if (!found) {
-                  onError(t('ticketNotFound'));
-                  onClose();
+                  onErrorRef.current(tRef.current('ticketNotFound'));
+                  onCloseRef.current();
                   return;
                 }
                 cleanup();
-                onDetected(found);
+                onDetectedRef.current(found);
                 return;
               } catch {
-                onError(t('ticketNotFound'));
-                onClose();
+                onErrorRef.current(tRef.current('ticketNotFound'));
+                onCloseRef.current();
                 return;
               }
             }
@@ -119,7 +131,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
 
     startCamera();
     return cleanup;
-  }, [open, onClose, onDetected, onError, t]);
+  }, [open]);
 
   if (!open) return null;
 

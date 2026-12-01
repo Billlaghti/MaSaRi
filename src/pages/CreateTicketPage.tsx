@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminLayout } from '../layouts/AdminLayout';
 import { useAuth } from '../context/AuthContext';
@@ -26,6 +26,7 @@ export const CreateTicketPage: React.FC = () => {
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null);
   const [createdQueue, setCreatedQueue] = useState<Queue | null>(null);
   const [generating, setGenerating] = useState(false);
+  const generatingRef = useRef(false);
 
   useEffect(() => {
     if (!business?.id) return;
@@ -44,7 +45,8 @@ export const CreateTicketPage: React.FC = () => {
   }, [business?.id]);
 
   const handleGenerate = async (queue: Queue) => {
-    if (!business?.id || generating) return;
+    if (!business?.id || generatingRef.current || generating) return;
+    generatingRef.current = true;
     setGenerating(true);
     try {
       const ticket = await createTicket({
@@ -56,8 +58,12 @@ export const CreateTicketPage: React.FC = () => {
       setCreatedTicket(ticket);
       setCreatedQueue(queue);
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Unable to generate ticket', 'error');
+      const raw = err instanceof Error ? err.message : '';
+      if (raw === 'queueFull') toast(t('queueFullError'), 'error');
+      else if (raw === 'Queue is not open') toast(t('queueNotOpen'), 'error');
+      else toast(t('operationFailed'), 'error');
     } finally {
+      generatingRef.current = false;
       setGenerating(false);
     }
   };

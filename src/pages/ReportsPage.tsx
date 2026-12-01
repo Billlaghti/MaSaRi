@@ -37,7 +37,7 @@ export const ReportsPage: React.FC = () => {
   const cancelled = rangeTickets.filter((tk) => tk.status === 'cancelled');
   const waitTimes = completed
     .filter((tk) => typeof tk.calledAt === 'number')
-    .map((tk) => ((tk.calledAt || tk.joinedAt) - tk.joinedAt) / 60000);
+    .map((tk) => Math.max(0, (tk.calledAt || tk.joinedAt) - tk.joinedAt) / 60000);
   const avgWait = waitTimes.length
     ? Math.round(waitTimes.reduce((a, b) => a + b, 0) / waitTimes.length)
     : 0;

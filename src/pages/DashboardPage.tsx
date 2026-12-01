@@ -54,7 +54,10 @@ export const DashboardPage: React.FC = () => {
   );
   const avgWait = completedWithWait.length
     ? Math.round(
-        completedWithWait.reduce((s, tk) => s + ((tk.calledAt || tk.joinedAt) - tk.joinedAt), 0) /
+        completedWithWait.reduce(
+          (s, tk) => s + Math.max(0, (tk.calledAt || tk.joinedAt) - tk.joinedAt),
+          0
+        ) /
           completedWithWait.length /
           60000
       )
