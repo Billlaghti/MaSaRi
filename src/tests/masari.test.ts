@@ -216,21 +216,43 @@ describe('Queue ticket sorting, stats, and positioning', () => {
       joinedAt: 500,
       calledAt: 2500,
     },
+    {
+      id: 't5_issued',
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      branchId: 'br_1',
+      number: 'WL005',
+      queueNumber: null,
+      status: 'issued',
+      source: 'walkin',
+      createdBy: 'admin1',
+      priority: false,
+      joinedAt: 100,
+    },
   ];
 
-  it('places priority tickets ahead of older standard waiting tickets', () => {
+  it('places priority tickets ahead of older standard waiting tickets and excludes issued tickets', () => {
     const ordered = sortWaitingTickets(tickets);
     expect(ordered.map((t) => t.id)).toEqual(['t2', 't1', 't3']);
   });
 
-  it('computes queue positions accurately', () => {
+  it('orders waiting tickets deterministically by queueNumber when timestamps match', () => {
+    const sameTs: Ticket[] = [
+      { ...tickets[0], id: 'b', queueNumber: 2, joinedAt: 5000 },
+      { ...tickets[0], id: 'a', queueNumber: 1, joinedAt: 5000 },
+    ];
+    expect(sortWaitingTickets(sameTs).map((t) => t.id)).toEqual(['a', 'b']);
+  });
+
+  it('computes queue positions accurately and returns 0 for issued/called tickets', () => {
     expect(positionInQueue(tickets, 't2')).toBe(1);
     expect(positionInQueue(tickets, 't1')).toBe(2);
     expect(positionInQueue(tickets, 't3')).toBe(3);
     expect(positionInQueue(tickets, 't4')).toBe(0);
+    expect(positionInQueue(tickets, 't5_issued')).toBe(0);
   });
 
-  it('computes active serving list and aggregate stats', () => {
+  it('computes active serving list and aggregate stats excluding inactive issued tickets', () => {
     expect(sortActiveTickets(tickets).map((t) => t.id)).toEqual(['t4']);
     expect(computeQueueStats(tickets, 'q_1')).toEqual({
       waiting: 3,
@@ -247,7 +269,15 @@ describe('Queue ticket sorting, stats, and positioning', () => {
     expect(estimateWaitMinutes(0, 6)).toBe(1);
   });
 
-  it('enforces valid ticket status transitions for staff and customers', () => {
+  it('enforces valid ticket status transitions including issued lifecycle', () => {
+    expect(isValidStatusTransition('issued', 'waiting', 'customer')).toBe(true);
+    expect(isValidStatusTransition('issued', 'waiting', 'staff')).toBe(true);
+    expect(isValidStatusTransition('issued', 'cancelled', 'staff')).toBe(true);
+    expect(isValidStatusTransition('issued', 'cancelled', 'customer')).toBe(false);
+    expect(isValidStatusTransition('issued', 'called', 'staff')).toBe(false);
+    expect(isValidStatusTransition('issued', 'serving', 'staff')).toBe(false);
+    expect(isValidStatusTransition('issued', 'completed', 'staff')).toBe(false);
+
     expect(isValidStatusTransition('waiting', 'called', 'staff')).toBe(true);
     expect(isValidStatusTransition('called', 'serving', 'staff')).toBe(true);
     expect(isValidStatusTransition('called', 'completed', 'staff')).toBe(true);

@@ -32,7 +32,8 @@ export const ReportsPage: React.FC = () => {
       ? todayStart - 6 * 86400000
       : todayStart - 29 * 86400000;
 
-  const rangeTickets = tickets.filter((tk) => tk.joinedAt >= from);
+  const enteredTickets = tickets.filter((tk) => tk.status !== 'issued');
+  const rangeTickets = enteredTickets.filter((tk) => tk.joinedAt >= from);
   const completed = rangeTickets.filter((tk) => tk.status === 'completed');
   const cancelled = rangeTickets.filter((tk) => tk.status === 'cancelled');
   const waitTimes = completed
@@ -46,7 +47,7 @@ export const ReportsPage: React.FC = () => {
   if (range === 'daily') {
     bars = Array.from({ length: 24 }).map((_, h) => {
       const hStart = todayStart + h * 3600000;
-      const count = tickets.filter(
+      const count = enteredTickets.filter(
         (tk) => tk.joinedAt >= hStart && tk.joinedAt < hStart + 3600000
       ).length;
       return { count, label: String(h).padStart(2, '0') };
@@ -54,7 +55,7 @@ export const ReportsPage: React.FC = () => {
   } else if (range === 'weekly') {
     bars = Array.from({ length: 7 }).map((_, i) => {
       const dayStart = todayStart - (6 - i) * 86400000;
-      const count = tickets.filter(
+      const count = enteredTickets.filter(
         (tk) => tk.joinedAt >= dayStart && tk.joinedAt < dayStart + 86400000
       ).length;
       const label = new Date(dayStart).toLocaleDateString(
@@ -66,7 +67,7 @@ export const ReportsPage: React.FC = () => {
   } else {
     bars = Array.from({ length: 5 }).map((_, i) => {
       const weekStart = todayStart - (4 - i) * 7 * 86400000;
-      const count = tickets.filter(
+      const count = enteredTickets.filter(
         (tk) => tk.joinedAt >= weekStart && tk.joinedAt < weekStart + 7 * 86400000
       ).length;
       return { count, label: `W${i + 1}` };

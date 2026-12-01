@@ -10,6 +10,7 @@ import { TicketQrCanvas } from '../components/qr/TicketQrCanvas';
 import { QrScannerModal } from '../components/qr/QrScannerModal';
 import { getBusiness, listBranches, listQueues } from '../services/businessService';
 import {
+  activateIssuedTicket,
   cancelTicket,
   findTicketByCode,
   positionInQueue,
@@ -171,6 +172,7 @@ export const TicketStatusPage: React.FC = () => {
   const effectiveStatus = ticket?.status || ticketCodeDoc?.status || null;
   const effectiveWindow = ticket?.window || ticketCodeDoc?.window || '';
   const effectiveNumber = ticket?.number || ticketCodeDoc?.code || codeParam || '';
+  const effectiveQueueNumber = ticket?.queueNumber ?? ticketCodeDoc?.queueNumber ?? null;
   const effectiveJoinedAt = ticket?.joinedAt || ticketCodeDoc?.joinedAt || Date.now();
   const effectiveTicketId = ticket?.id || ticketCodeDoc?.ticketId || ticketIdParam;
   const effectiveBizId = ticket?.businessId || ticketCodeDoc?.businessId || bizIdParam;
@@ -280,19 +282,31 @@ export const TicketStatusPage: React.FC = () => {
   }, [publicDisplay?.status, effectiveStatus, effectiveBizId, effectiveTicketId, effectiveNumber, t, toast]);
 
   const openFoundTicket = useCallback(
-    (found: TicketCodeIndex) => {
+    async (found: TicketCodeIndex) => {
+      let target = found;
+      if (found.status === 'issued' && profile?.role !== 'admin') {
+        try {
+          target = await activateIssuedTicket(found.code);
+        } catch (err) {
+          const raw = err instanceof Error ? err.message : '';
+          if (raw === 'queueFull') toast(t('queueFullError'), 'error');
+          else if (raw === 'Queue is not open') toast(t('queueNotOpen'), 'error');
+          else toast(t('operationFailed'), 'error');
+          return;
+        }
+      }
       prevStatusRef.current = null;
       prevQueueStatusRef.current = null;
       if (!firebaseUser) {
-        startTicketSession(found.ticketId, found.businessId, found.code);
+        startTicketSession(target.ticketId, target.businessId, target.code);
       }
       setSearchParams({
-        ticket: found.ticketId,
-        biz: found.businessId,
-        code: found.code,
+        ticket: target.ticketId,
+        biz: target.businessId,
+        code: target.code,
       });
     },
-    [firebaseUser, setSearchParams]
+    [firebaseUser, profile?.role, setSearchParams, t, toast]
   );
 
   const handleLookup = async () => {
@@ -304,7 +318,7 @@ export const TicketStatusPage: React.FC = () => {
         toast(t('ticketNotFound'), 'error');
         return;
       }
-      openFoundTicket(found);
+      await openFoundTicket(found);
     } catch (err) {
       console.error('Ticket lookup failed:', err);
       toast(t('ticketNotFound'), 'error');
@@ -564,7 +578,12 @@ export const TicketStatusPage: React.FC = () => {
                 <div className="ticket-sub">{t('yourTicket')}</div>
                 <div className="ticket-number">{effectiveNumber}</div>
                 <div className="ticket-sub">
-                  {[displayBusinessName, displayBranchName, displayQueueName]
+                  {[
+                    displayBusinessName,
+                    displayBranchName,
+                    displayQueueName,
+                    effectiveQueueNumber ? `${t('queueNumber')} #${effectiveQueueNumber}` : '',
+                  ]
                     .filter(Boolean)
                     .join(' · ')}
                 </div>
@@ -662,6 +681,12 @@ export const TicketStatusPage: React.FC = () => {
                 <span>{t('ticketCode')}</span>
                 <span>{effectiveNumber}</span>
               </div>
+              {effectiveQueueNumber != null && (
+                <div className="print-ticket__row">
+                  <span>{t('queueNumber')}</span>
+                  <span>#{effectiveQueueNumber}</span>
+                </div>
+              )}
               <div className="print-ticket__row">
                 <span>Date</span>
                 <span>{new Date(effectiveJoinedAt).toLocaleDateString()}</span>

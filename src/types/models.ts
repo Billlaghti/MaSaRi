@@ -3,7 +3,7 @@ import type { Timestamp } from 'firebase/firestore';
 export type UserRole = 'admin' | 'customer';
 export type BusinessMode = 'queue' | 'orders';
 export type QueueStatus = 'open' | 'paused';
-export type TicketStatus = 'waiting' | 'called' | 'serving' | 'completed' | 'cancelled';
+export type TicketStatus = 'issued' | 'waiting' | 'called' | 'serving' | 'completed' | 'cancelled';
 export type TicketSource = 'online' | 'walkin';
 export type NotificationType =
   | 'created'
@@ -126,6 +126,7 @@ export interface Queue {
   enabled: boolean;
   ticketCounter: number;
   defaultWindow?: string;
+  lastActivatedCode?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -136,6 +137,7 @@ export interface Ticket {
   queueId: string;
   branchId: string;
   number: string;
+  queueNumber?: number | null;
   status: TicketStatus;
   source: TicketSource;
   customerId?: string;
@@ -195,6 +197,7 @@ export interface TicketCodeIndex {
   branchNameAr?: string;
   queueName?: string;
   queueNameAr?: string;
+  queueNumber?: number | null;
   status: TicketStatus;
   window?: string;
   joinedAt: number;

@@ -51,6 +51,10 @@ export function isValidStatusTransition(
   actor: 'staff' | 'customer' = 'staff'
 ): boolean {
   if (from === 'completed' || from === 'cancelled') return false;
+  if (from === 'issued') {
+    if (to === 'waiting') return true;
+    return actor === 'staff' && to === 'cancelled';
+  }
   if (actor === 'customer') {
     return (from === 'waiting' || from === 'called') && to === 'cancelled';
   }
@@ -68,7 +72,8 @@ export function sortWaitingTickets(tickets: Ticket[]): Ticket[] {
     .slice()
     .sort((a, b) => {
       if (Boolean(b.priority) !== Boolean(a.priority)) return b.priority ? 1 : -1;
-      return a.joinedAt - b.joinedAt;
+      if (a.joinedAt !== b.joinedAt) return a.joinedAt - b.joinedAt;
+      return (a.queueNumber ?? 0) - (b.queueNumber ?? 0);
     });
 }
 
@@ -87,7 +92,7 @@ export function computeQueueStats(tickets: Ticket[], queueId: string) {
     serving: all.filter((t) => t.status === 'serving').length,
     completed: all.filter((t) => t.status === 'completed').length,
     cancelled: all.filter((t) => t.status === 'cancelled').length,
-    total: all.length,
+    total: all.filter((t) => t.status !== 'issued').length,
   };
 }
 
@@ -378,7 +383,9 @@ async function notifyQueuePositions(businessId: string, queueId: string): Promis
 
 /**
  * Generates a unique ticket atomically via Firestore transaction.
- * Used identically by Customer Join/Book and Admin Walk-in Create Ticket.
+ * - Online customer bookings enter the waiting queue immediately with a sequential queueNumber.
+ * - Admin walk-in tickets are created in the inactive `issued` state (`queueNumber: null`)
+ *   and only enter the waiting queue and receive a queueNumber when activated by a customer.
  */
 export async function createTicket(params: {
   businessId: string;
@@ -390,6 +397,7 @@ export async function createTicket(params: {
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Authentication required');
 
+  const isWalkin = params.source === 'walkin';
   const ticketId = uid('tk');
   const now = Date.now();
   const path = `businesses/${params.businessId}/tickets/${ticketId}`;
@@ -409,17 +417,6 @@ export async function createTicket(params: {
     }
   }
 
-  // Staff walk-in creation can inspect exact live waiting count before atomic ticket commit
-  let walkinWaitingCount: number | null = null;
-  if (params.source === 'walkin') {
-    const queueTicketsSnap = await getDocs(
-      query(collection(db, 'businesses', params.businessId, 'tickets'), where('queueId', '==', params.queueId))
-    );
-    walkinWaitingCount = queueTicketsSnap.docs.filter(
-      (d) => (d.data() as Ticket).status === 'waiting'
-    ).length;
-  }
-
   let createdTicket: Ticket | null = null;
   let queueName = '';
 
@@ -434,18 +431,17 @@ export async function createTicket(params: {
       }
       queueName = queue.name;
 
-      const displaySnap = await tx.get(
-        doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
-      );
-      if (queue.maxSize > 0) {
-        const currentWaiting =
-          walkinWaitingCount !== null
-            ? walkinWaitingCount
-            : displaySnap.exists()
+      if (!isWalkin) {
+        const displaySnap = await tx.get(
+          doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
+        );
+        if (queue.maxSize > 0) {
+          const currentWaiting = displaySnap.exists()
             ? Number((displaySnap.data() as PublicDisplaySnapshot).waitingCount || 0)
             : 0;
-        if (currentWaiting >= queue.maxSize) {
-          throw new Error('queueFull');
+          if (currentWaiting >= queue.maxSize) {
+            throw new Error('queueFull');
+          }
         }
       }
 
@@ -461,13 +457,17 @@ export async function createTicket(params: {
         throw new Error('Unable to allocate unique ticket code');
       }
 
+      const initialStatus = isWalkin ? 'issued' : 'waiting';
+      const assignedQueueNumber = isWalkin ? null : (queue.ticketCounter || 0) + 1;
+
       const ticketRef = doc(db, 'businesses', params.businessId, 'tickets', ticketId);
       const ticketPayload: Record<string, unknown> = {
         businessId: params.businessId,
         queueId: params.queueId,
         branchId: queue.branchId,
         number: uniqueCode,
-        status: 'waiting',
+        queueNumber: assignedQueueNumber,
+        status: initialStatus,
         source: params.source,
         createdBy: currentUser.uid,
         priority: false,
@@ -484,10 +484,12 @@ export async function createTicket(params: {
         ticketPayload.customerName = cleanCustomerName;
       }
 
-      tx.update(queueRef, {
-        ticketCounter: (queue.ticketCounter || 0) + 1,
-        updatedAt: serverTimestamp(),
-      });
+      if (!isWalkin && assignedQueueNumber !== null) {
+        tx.update(queueRef, {
+          ticketCounter: assignedQueueNumber,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       tx.set(ticketRef, ticketPayload);
 
@@ -501,13 +503,14 @@ export async function createTicket(params: {
         branchNameAr: (branch?.nameAr || '').slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
         queueName: queue.name.slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
         queueNameAr: (queue.nameAr || '').slice(0, SCHEMA_LIMITS.MAX_NAME_LEN),
-        status: 'waiting',
+        queueNumber: assignedQueueNumber,
+        status: initialStatus,
         window: '',
         joinedAt: now,
         updatedAt: serverTimestamp(),
       });
 
-      if (params.source === 'online' && params.customerId === currentUser.uid) {
+      if (!isWalkin && params.customerId === currentUser.uid) {
         tx.set(doc(db, 'users', currentUser.uid, 'ticketRefs', ticketId), {
           ticketId,
           businessId: params.businessId,
@@ -524,7 +527,8 @@ export async function createTicket(params: {
         queueId: params.queueId,
         branchId: queue.branchId,
         number: uniqueCode,
-        status: 'waiting',
+        queueNumber: assignedQueueNumber,
+        status: initialStatus,
         source: params.source,
         customerId: params.customerId,
         customerName: cleanCustomerName || undefined,
@@ -540,44 +544,177 @@ export async function createTicket(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  // Stage 2: Secondary post-booking sync (position estimate, notification, display refresh).
-  // The ticket is already committed in Firestore; never fail the booking if secondary sync errors.
-  try {
-    let pos = 1;
-    if (params.source === 'walkin') {
-      const allSnap = await getDocs(
-        query(collection(db, 'businesses', params.businessId, 'tickets'), where('queueId', '==', params.queueId))
-      );
-      const allTickets = allSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Ticket, 'id'>) }));
-      pos = positionInQueue(allTickets, ticketId) || 1;
-    } else {
+  // Stage 2: Secondary post-booking sync only applies when the ticket actually enters the waiting queue.
+  // Admin-created `issued` walk-in tickets remain inactive until a customer activates them.
+  if (!isWalkin) {
+    try {
       const displaySnap = await getDoc(
         doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
       ).catch(() => null);
       const waitingBefore = displaySnap?.exists()
         ? Number((displaySnap.data() as PublicDisplaySnapshot).waitingCount || 0)
         : 0;
-      pos = Math.max(1, waitingBefore + 1);
-    }
+      const pos = Math.max(1, waitingBefore + 1);
 
-    await createOrDedupeNotification({
-      businessId: params.businessId,
-      ticketId,
-      customerId: params.customerId,
-      type: 'created',
-      position: pos,
-      queueName,
-      ticketNumber: uniqueCode,
-    });
-
-    if (params.source === 'walkin') {
-      await syncPublicDisplay(params.businessId, params.queueId);
+      await createOrDedupeNotification({
+        businessId: params.businessId,
+        ticketId,
+        customerId: params.customerId,
+        type: 'created',
+        position: pos,
+        queueName,
+        ticketNumber: uniqueCode,
+      });
+    } catch (secondaryError) {
+      console.warn('Secondary post-booking sync warning (ticket already created):', secondaryError);
     }
-  } catch (secondaryError) {
-    console.warn('Secondary post-booking sync warning (ticket already created):', secondaryError);
   }
 
   return createdTicket;
+}
+
+/**
+ * Atomically activates an inactive (`issued`) walk-in ticket when a customer enters
+ * its code or scans its QR code. Assigns a sequential queueNumber in activation order,
+ * increments queue.ticketCounter, and transitions status to `waiting`.
+ * Idempotent if the ticket has already been activated or completed/cancelled.
+ */
+export async function activateIssuedTicket(codeInput: string): Promise<TicketCodeIndex> {
+  const cleanCode = codeInput.trim().toUpperCase();
+  if (!cleanCode || !SCHEMA_LIMITS.TICKET_CODE_PATTERN.test(cleanCode)) {
+    throw new Error('ticketNotFound');
+  }
+
+  const currentUser = auth.currentUser;
+  const codePath = `ticketCodes/${cleanCode}`;
+  let activatedIndex: TicketCodeIndex | null = null;
+  let activatedNow = false;
+  let queueName = '';
+  let waitingCountBefore = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const codeRef = doc(db, 'ticketCodes', cleanCode);
+      const codeSnap = await tx.get(codeRef);
+      if (!codeSnap.exists()) {
+        throw new Error('ticketNotFound');
+      }
+      const codeData = codeSnap.data() as TicketCodeIndex;
+
+      if (codeData.status !== 'issued') {
+        activatedIndex = codeData;
+        activatedNow = false;
+        return;
+      }
+
+      const queueRef = doc(db, 'businesses', codeData.businessId, 'queues', codeData.queueId);
+      const displayRef = doc(
+        db,
+        'businesses',
+        codeData.businessId,
+        'publicDisplay',
+        codeData.queueId
+      );
+      const [queueSnap, displaySnap] = await Promise.all([tx.get(queueRef), tx.get(displayRef)]);
+
+      if (!queueSnap.exists()) {
+        throw new Error('Queue not found');
+      }
+      const queue = queueSnap.data() as Queue;
+      if (queue.enabled === false || queue.status !== 'open') {
+        throw new Error('Queue is not open');
+      }
+      queueName = queue.name;
+
+      waitingCountBefore = displaySnap.exists()
+        ? Number((displaySnap.data() as PublicDisplaySnapshot).waitingCount || 0)
+        : 0;
+      if (queue.maxSize > 0 && waitingCountBefore >= queue.maxSize) {
+        throw new Error('queueFull');
+      }
+
+      const nextQueueNumber = (queue.ticketCounter || 0) + 1;
+      const joinedAt = Date.now();
+      const ticketRef = doc(db, 'businesses', codeData.businessId, 'tickets', codeData.ticketId);
+
+      tx.update(queueRef, {
+        ticketCounter: nextQueueNumber,
+        lastActivatedCode: cleanCode,
+        updatedAt: serverTimestamp(),
+      });
+
+      const ticketUpdate: Record<string, unknown> = {
+        status: 'waiting',
+        queueNumber: nextQueueNumber,
+        joinedAt,
+        updatedAt: serverTimestamp(),
+      };
+      if (currentUser) {
+        ticketUpdate.customerId = currentUser.uid;
+      }
+      tx.update(ticketRef, ticketUpdate);
+
+      tx.update(codeRef, {
+        status: 'waiting',
+        queueNumber: nextQueueNumber,
+        joinedAt,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (currentUser) {
+        tx.set(doc(db, 'users', currentUser.uid, 'ticketRefs', codeData.ticketId), {
+          ticketId: codeData.ticketId,
+          businessId: codeData.businessId,
+          queueId: codeData.queueId,
+          number: codeData.code,
+          joinedAt,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      activatedIndex = {
+        ...codeData,
+        status: 'waiting',
+        queueNumber: nextQueueNumber,
+        joinedAt,
+      };
+      activatedNow = true;
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === 'ticketNotFound' ||
+        error.message === 'Queue not found' ||
+        error.message === 'Queue is not open' ||
+        error.message === 'queueFull')
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, codePath);
+  }
+
+  if (!activatedIndex) {
+    throw new Error('ticketNotFound');
+  }
+  const resultIndex: TicketCodeIndex = activatedIndex;
+
+  if (activatedNow && currentUser) {
+    try {
+      await createOrDedupeNotification({
+        businessId: resultIndex.businessId,
+        ticketId: resultIndex.ticketId,
+        customerId: currentUser.uid,
+        type: 'created',
+        position: Math.max(1, waitingCountBefore + 1),
+        queueName: queueName || resultIndex.queueName,
+        ticketNumber: resultIndex.code,
+      });
+    } catch (secondaryError) {
+      console.warn('Secondary post-activation sync warning (ticket already activated):', secondaryError);
+    }
+  }
+
+  return resultIndex;
 }
 
 export async function callNextTicket(

@@ -81,4 +81,15 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
       'exists(/databases/$(database)/documents/businesses/$(existing().businessId)/queues/$(incoming().queueId))'
     );
   });
+
+  it('enforces walkin tickets start as issued without queueNumber and only assign queueNumber atomically on activation', () => {
+    expect(rulesContent).toContain("incoming().source == 'walkin'");
+    expect(rulesContent).toContain("incoming().status == 'issued'");
+    expect(rulesContent).toContain("existing().status == 'issued'");
+    expect(rulesContent).toContain('lastActivatedCode');
+    expect(rulesContent).toContain("incoming().get('queueNumber', null) == existing().get('queueNumber', null)");
+    expect(rulesContent).toContain(
+      'getAfter(/databases/$(database)/documents/businesses/$(existing().businessId)/queues/$(existing().queueId)).data.ticketCounter == incoming().queueNumber'
+    );
+  });
 });

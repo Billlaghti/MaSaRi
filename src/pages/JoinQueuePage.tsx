@@ -14,6 +14,7 @@ import {
 } from '../services/businessService';
 import { markNotificationAlerted } from '../services/notificationService';
 import {
+  activateIssuedTicket,
   cancelTicket,
   createTicket,
   findTicketByCode,
@@ -86,12 +87,24 @@ export const JoinQueuePage: React.FC = () => {
     return <Navigate to="/create-ticket" replace />;
   }
 
-  const openFoundTicket = (found: TicketCodeIndex) => {
+  const openFoundTicket = async (found: TicketCodeIndex) => {
+    let target = found;
+    if (found.status === 'issued' && profile?.role !== 'admin') {
+      try {
+        target = await activateIssuedTicket(found.code);
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : '';
+        if (raw === 'queueFull') toast(t('queueFullError'), 'error');
+        else if (raw === 'Queue is not open') toast(t('queueNotOpen'), 'error');
+        else toast(t('operationFailed'), 'error');
+        return;
+      }
+    }
     if (!firebaseUser) {
-      startTicketSession(found.ticketId, found.businessId, found.code);
+      startTicketSession(target.ticketId, target.businessId, target.code);
     }
     navigate(
-      `/ticket-status?ticket=${encodeURIComponent(found.ticketId)}&biz=${encodeURIComponent(found.businessId)}&code=${encodeURIComponent(found.code)}`
+      `/ticket-status?ticket=${encodeURIComponent(target.ticketId)}&biz=${encodeURIComponent(target.businessId)}&code=${encodeURIComponent(target.code)}`
     );
   };
 
@@ -104,7 +117,7 @@ export const JoinQueuePage: React.FC = () => {
         toast(t('ticketNotFound'), 'error');
         return;
       }
-      openFoundTicket(found);
+      await openFoundTicket(found);
     } catch (err) {
       console.error('Ticket lookup failed:', err);
       toast(t('ticketNotFound'), 'error');

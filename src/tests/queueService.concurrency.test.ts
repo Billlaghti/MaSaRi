@@ -183,15 +183,20 @@ vi.mock('firebase/firestore', () => {
 });
 
 import {
+  activateIssuedTicket,
   callNextTicket,
   cancelTicket,
   completeTicket,
   createTicket,
+  findTicketByCode,
+  getTicket,
   moveTicketToQueue,
   setTicketPriority,
   skipTicket,
   startServingTicket,
+  syncPublicDisplay,
 } from '../services/queueService';
+import { buildTicketQrPayload, parseTicketQrPayload } from '../utils/qrPayload';
 
 function seedBaseBusiness() {
   store.clear();
@@ -254,27 +259,54 @@ describe('queueService transactional integrity & race condition prevention', () 
     seedBaseBusiness();
   });
 
-  it('creates walk-in and online tickets cleanly and enforces maxSize + open queue limits', async () => {
+  it('keeps walk-in tickets inactive on creation, activates on entry, and enforces maxSize + open queue limits', async () => {
     const q1 = store.get('businesses/biz_1/queues/q_1')!;
     store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 1 });
 
+    // Test 1: Admin creates walk-in ticket -> issued, no queueNumber, ticketCounter remains 0
     const first = await createTicket({
       businessId: 'biz_1',
       queueId: 'q_1',
       source: 'walkin',
     });
-    expect(first.status).toBe('waiting');
-    expect(store.get(`ticketCodes/${first.number}`)?.ticketId).toBe(first.id);
+    expect(first.status).toBe('issued');
+    expect(first.queueNumber).toBeNull();
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(0);
+    expect(store.get(`ticketCodes/${first.number}`)?.status).toBe('issued');
+    expect(store.get(`ticketCodes/${first.number}`)?.queueNumber).toBeNull();
+    expect(store.get(`businesses/biz_1/notifications/${first.id}_created`)).toBeUndefined();
+
+    // Test 2: Reading / opening ticket for printing does NOT activate it
+    const lookedUpBefore = await findTicketByCode(first.number);
+    const ticketDocBefore = await getTicket('biz_1', first.id);
+    expect(lookedUpBefore?.status).toBe('issued');
+    expect(ticketDocBefore?.status).toBe('issued');
+    expect(ticketDocBefore?.queueNumber).toBeNull();
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(0);
+
+    // Second walk-in ticket can still be issued because first has not entered the queue yet
+    const second = await createTicket({
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      source: 'walkin',
+    });
+    expect(second.status).toBe('issued');
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(0);
+
+    // Customer activates first walk-in ticket -> enters waiting with queueNumber 1
+    mockAuth.currentUser = null;
+    const activatedFirst = await activateIssuedTicket(first.number);
+    expect(activatedFirst.status).toBe('waiting');
+    expect(activatedFirst.queueNumber).toBe(1);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(1);
+
+    mockAuth.currentUser = { uid: 'staff_1' };
+    await syncPublicDisplay('biz_1', 'q_1');
     expect(store.get('businesses/biz_1/publicDisplay/q_1')?.waitingCount).toBe(1);
 
-    // Second ticket (both walk-in and online) must reject with queueFull
-    await expect(
-      createTicket({
-        businessId: 'biz_1',
-        queueId: 'q_1',
-        source: 'walkin',
-      })
-    ).rejects.toThrow('queueFull');
+    // Now maxSize = 1 is full -> activating second walk-in or booking online rejects with queueFull
+    mockAuth.currentUser = null;
+    await expect(activateIssuedTicket(second.number)).rejects.toThrow('queueFull');
 
     mockAuth.currentUser = { uid: 'cust_1' };
     await expect(
@@ -286,8 +318,9 @@ describe('queueService transactional integrity & race condition prevention', () 
       })
     ).rejects.toThrow('queueFull');
 
-    // Paused queue must also reject ticket creation
+    // Paused queue must reject both online creation and issued ticket activation
     store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 10, status: 'paused' });
+    await expect(activateIssuedTicket(second.number)).rejects.toThrow('Queue is not open');
     await expect(
       createTicket({
         businessId: 'biz_1',
@@ -296,6 +329,109 @@ describe('queueService transactional integrity & race condition prevention', () 
         customerId: 'cust_1',
       })
     ).rejects.toThrow('Queue is not open');
+  });
+
+  it('activates issued tickets via guest Enter Code, logged-in customer, and QR scan in activation order with shared online counter', async () => {
+    // Admin creates 3 walk-in tickets A, B, C (all start issued with no queueNumber)
+    const tkA = await createTicket({ businessId: 'biz_1', queueId: 'q_1', source: 'walkin' });
+    const tkB = await createTicket({ businessId: 'biz_1', queueId: 'q_1', source: 'walkin' });
+    const tkC = await createTicket({ businessId: 'biz_1', queueId: 'q_1', source: 'walkin' });
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(0);
+
+    // Test 6a: Online booking before walk-ins activate receives queueNumber 1 immediately
+    mockAuth.currentUser = { uid: 'cust_online' };
+    const online1 = await createTicket({
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      source: 'online',
+      customerId: 'cust_online',
+      customerName: 'Online Customer',
+    });
+    expect(online1.status).toBe('waiting');
+    expect(online1.queueNumber).toBe(1);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(1);
+    expect(store.get(`users/cust_online/ticketRefs/${online1.id}`)?.number).toBe(online1.number);
+
+    // Test 3a & 5: Guest enters code for ticket B first -> receives queueNumber 2
+    mockAuth.currentUser = null;
+    const actB = await activateIssuedTicket(tkB.number);
+    expect(actB.status).toBe('waiting');
+    expect(actB.queueNumber).toBe(2);
+    expect(store.get(`businesses/biz_1/tickets/${tkB.id}`)?.status).toBe('waiting');
+    expect(store.get(`businesses/biz_1/tickets/${tkB.id}`)?.queueNumber).toBe(2);
+    expect(store.get(`businesses/biz_1/tickets/${tkB.id}`)?.customerId).toBeUndefined();
+    expect(store.get('businesses/biz_1/queues/q_1')?.lastActivatedCode).toBe(tkB.number);
+
+    // Test 4 & 5: Customer scans QR for ticket C second -> receives queueNumber 3 and claims ticketRef + created notif
+    const qrPayloadC = buildTicketQrPayload(tkC.number);
+    const parsedC = parseTicketQrPayload(qrPayloadC);
+    expect('ticketId' in parsedC).toBe(true);
+    mockAuth.currentUser = { uid: 'cust_qr' };
+    const actC = await activateIssuedTicket('ticketId' in parsedC ? parsedC.ticketId : '');
+    expect(actC.status).toBe('waiting');
+    expect(actC.queueNumber).toBe(3);
+    expect(store.get(`businesses/biz_1/tickets/${tkC.id}`)?.customerId).toBe('cust_qr');
+    expect(store.get(`users/cust_qr/ticketRefs/${tkC.id}`)?.number).toBe(tkC.number);
+    expect(store.get(`businesses/biz_1/notifications/${tkC.id}_created`)?.type).toBe('created');
+
+    // Test 3b & 5: Guest activates ticket A last -> receives queueNumber 4
+    mockAuth.currentUser = null;
+    const actA = await activateIssuedTicket(tkA.number);
+    expect(actA.queueNumber).toBe(4);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(4);
+
+    // Test 6b: Next online booking shares monotonic counter -> receives queueNumber 5
+    mockAuth.currentUser = { uid: 'cust_online_2' };
+    const online2 = await createTicket({
+      businessId: 'biz_1',
+      queueId: 'q_1',
+      source: 'online',
+      customerId: 'cust_online_2',
+    });
+    expect(online2.queueNumber).toBe(5);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(5);
+
+    // Test 7: Duplicate / concurrent activation of ticket B is idempotent and does NOT increment ticketCounter
+    mockAuth.currentUser = null;
+    const [dup1, dup2] = await Promise.all([
+      activateIssuedTicket(tkB.number),
+      activateIssuedTicket(tkB.number),
+    ]);
+    expect(dup1.queueNumber).toBe(2);
+    expect(dup2.queueNumber).toBe(2);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(5);
+
+    // Staff calls next tickets -> processed strictly in activation order: online1 (1), B (2), C (3), A (4), online2 (5)
+    mockAuth.currentUser = { uid: 'staff_1' };
+    const called1 = await callNextTicket('biz_1', 'q_1', '1');
+    const called2 = await callNextTicket('biz_1', 'q_1', '1');
+    const called3 = await callNextTicket('biz_1', 'q_1', '1');
+    const called4 = await callNextTicket('biz_1', 'q_1', '1');
+    const called5 = await callNextTicket('biz_1', 'q_1', '1');
+    expect([called1?.id, called2?.id, called3?.id, called4?.id, called5?.id]).toEqual([
+      online1.id,
+      tkB.id,
+      tkC.id,
+      tkA.id,
+      online2.id,
+    ]);
+  });
+
+  it('prevents double-activation when two customers race to activate the exact same issued ticket concurrently', async () => {
+    const tk = await createTicket({ businessId: 'biz_1', queueId: 'q_1', source: 'walkin' });
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(0);
+
+    mockAuth.currentUser = null;
+    const [r1, r2] = await Promise.all([
+      activateIssuedTicket(tk.number),
+      activateIssuedTicket(tk.number),
+    ]);
+
+    expect(r1.status).toBe('waiting');
+    expect(r2.status).toBe('waiting');
+    expect(r1.queueNumber).toBe(1);
+    expect(r2.queueNumber).toBe(1);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(1);
   });
 
   it('prevents double-calling the same ticket when two callNextTicket operations race', async () => {

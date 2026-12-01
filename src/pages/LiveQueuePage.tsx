@@ -359,7 +359,8 @@ export const LiveQueuePage: React.FC = () => {
                 <div className="list-card__avatar">{tk.number.replace(/[0-9]/g, '') || '#'}</div>
                 <div className="ticket-row__main">
                   <div className="list-card__title">
-                    {tk.number}{' '}
+                    {tk.number}
+                    {tk.queueNumber ? ` (#${tk.queueNumber})` : ''}{' '}
                     {tk.priority && (
                       <span
                         className="material-symbols-rounded"
@@ -402,6 +403,17 @@ export const LiveQueuePage: React.FC = () => {
                     const rowBusy = busyTicketIds.includes(tk.id);
                     return (
                       <>
+                        {tk.status === 'issued' && business?.id && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={t('cancel')}
+                            disabled={rowBusy}
+                            onClick={() => handleCancel(tk)}
+                          >
+                            <span className="material-symbols-rounded">close</span>
+                          </button>
+                        )}
                         {tk.status === 'waiting' && business?.id && (
                           <>
                             <button

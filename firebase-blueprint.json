@@ -144,6 +144,7 @@
         "enabled": { "type": "boolean" },
         "ticketCounter": { "type": "number" },
         "defaultWindow": { "type": "string", "maxLength": 20 },
+        "lastActivatedCode": { "type": "string", "minLength": 1, "maxLength": 12 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -158,7 +159,8 @@
         "queueId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "branchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "number": { "type": "string", "minLength": 1, "maxLength": 12 },
-        "status": { "type": "string", "enum": ["waiting", "called", "serving", "completed", "cancelled"] },
+        "queueNumber": { "type": ["number", "null"] },
+        "status": { "type": "string", "enum": ["issued", "waiting", "called", "serving", "completed", "cancelled"] },
         "source": { "type": "string", "enum": ["online", "walkin"] },
         "customerId": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "maxLength": 100 },
@@ -231,7 +233,8 @@
         "branchNameAr": { "type": "string", "maxLength": 100 },
         "queueName": { "type": "string", "maxLength": 100 },
         "queueNameAr": { "type": "string", "maxLength": 100 },
-        "status": { "type": "string", "enum": ["waiting", "called", "serving", "completed", "cancelled"] },
+        "queueNumber": { "type": ["number", "null"] },
+        "status": { "type": "string", "enum": ["issued", "waiting", "called", "serving", "completed", "cancelled"] },
         "window": { "type": "string", "maxLength": 20 },
         "joinedAt": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }

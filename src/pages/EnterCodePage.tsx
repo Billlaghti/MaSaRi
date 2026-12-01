@@ -4,13 +4,13 @@ import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../context/I18nContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../components/ui/ToastProvider';
-import { findTicketByCode } from '../services/queueService';
+import { activateIssuedTicket, findTicketByCode } from '../services/queueService';
 import { startTicketSession } from '../utils/ticketSession';
 import { QrScannerModal } from '../components/qr/QrScannerModal';
 import type { TicketCodeIndex } from '../types/models';
 
 export const EnterCodePage: React.FC = () => {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, profile } = useAuth();
   const { lang, toggleLang, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
@@ -20,12 +20,24 @@ export const EnterCodePage: React.FC = () => {
   const [lookingUp, setLookingUp] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
 
-  const openFoundTicket = (found: TicketCodeIndex) => {
+  const openFoundTicket = async (found: TicketCodeIndex) => {
+    let target = found;
+    if (found.status === 'issued' && profile?.role !== 'admin') {
+      try {
+        target = await activateIssuedTicket(found.code);
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : '';
+        if (raw === 'queueFull') toast(t('queueFullError'), 'error');
+        else if (raw === 'Queue is not open') toast(t('queueNotOpen'), 'error');
+        else toast(t('operationFailed'), 'error');
+        return;
+      }
+    }
     if (!firebaseUser) {
-      startTicketSession(found.ticketId, found.businessId, found.code);
+      startTicketSession(target.ticketId, target.businessId, target.code);
     }
     navigate(
-      `/ticket-status?ticket=${encodeURIComponent(found.ticketId)}&biz=${encodeURIComponent(found.businessId)}&code=${encodeURIComponent(found.code)}`
+      `/ticket-status?ticket=${encodeURIComponent(target.ticketId)}&biz=${encodeURIComponent(target.businessId)}&code=${encodeURIComponent(target.code)}`
     );
   };
 
@@ -40,7 +52,7 @@ export const EnterCodePage: React.FC = () => {
         toast(t('codeNotFound'), 'error');
         return;
       }
-      openFoundTicket(found);
+      await openFoundTicket(found);
     } catch {
       toast(t('codeNotFound'), 'error');
     } finally {

@@ -291,6 +291,7 @@ button { font-family: inherit; }
 }
 .badge--open { background: rgba(20, 184, 166, 0.15); color: var(--accent-teal); }
 .badge--paused { background: rgba(232, 163, 61, 0.15); color: var(--accent-amber); }
+.badge--issued { background: rgba(148, 163, 184, 0.14); color: var(--text-tertiary); }
 .badge--waiting { background: rgba(107, 114, 122, 0.16); color: var(--text-secondary); }
 .badge--called { background: rgba(232, 163, 61, 0.18); color: var(--accent-amber); }
 .badge--serving { background: rgba(20, 184, 166, 0.18); color: var(--accent-teal); }

@@ -96,7 +96,7 @@ export const TicketHistoryPage: React.FC = () => {
       </div>
 
       <div className="chip-row">
-        {(['', 'waiting', 'called', 'serving', 'completed', 'cancelled'] as const).map((st) => (
+        {(['', 'issued', 'waiting', 'called', 'serving', 'completed', 'cancelled'] as const).map((st) => (
           <button
             key={st || 'all'}
             type="button"
@@ -140,7 +140,10 @@ export const TicketHistoryPage: React.FC = () => {
                   style={{ alignItems: 'flex-start' }}
                 >
                   <div>
-                    <div style={{ fontWeight: 700 }}>{ticket.number}</div>
+                    <div style={{ fontWeight: 700 }}>
+                      {ticket.number}
+                      {ticket.queueNumber ? ` · #${ticket.queueNumber}` : ''}
+                    </div>
                     <div className="muted" style={{ fontSize: 12 }}>
                       {bName} · {qName}
                       {ticket.customerName ? ` · ${ticket.customerName}` : ''}
