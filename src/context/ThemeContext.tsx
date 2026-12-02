@@ -4,8 +4,8 @@ export type ThemeMode = 'dark' | 'light';
 
 const PREFS_KEY = 'masari_ui_prefs';
 const THEME_COLOR: Record<ThemeMode, string> = {
-  dark: '#17191C',
-  light: '#EEF0F2',
+  dark: '#242321',
+  light: '#F3F0E9',
 };
 
 function readInitialTheme(): ThemeMode {
