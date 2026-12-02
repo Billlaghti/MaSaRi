@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useI18n } from '../../context/I18nContext';
 import { useToast } from '../ui/ToastProvider';
@@ -85,10 +86,14 @@ export const EmailVerificationBanner: React.FC<EmailVerificationBannerProps> = (
             </div>
           </div>
         </div>
-        <span className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}>
+        <Link
+          to="/verify-email"
+          className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}
+          title={t('emailVerificationStatusLabel')}
+        >
           <span className="badge__dot" />
           {emailVerified ? t('verified') : t('unverified')}
-        </span>
+        </Link>
       </div>
 
       <p className="muted verification-banner__desc">

@@ -348,10 +348,14 @@ export const CustomerDashboardPage: React.FC = () => {
         </div>
         <div className="option-row">
           <span>{t('emailVerification')}</span>
-          <span className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}>
+          <Link
+            to="/verify-email"
+            className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}
+            title={t('emailVerificationStatusLabel')}
+          >
             <span className="badge__dot" />
             {emailVerified ? t('verified') : t('unverified')}
-          </span>
+          </Link>
         </div>
         <div className="option-row">
           <span>{t('phone')}</span>

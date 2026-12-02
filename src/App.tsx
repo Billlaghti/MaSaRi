@@ -25,6 +25,7 @@ import { TicketHistoryPage } from './pages/TicketHistoryPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicDisplayPage } from './pages/PublicDisplayPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 const HomeRedirect: React.FC = () => {
   const { firebaseUser, profile, loading, needsOnboarding } = useAuth();
@@ -88,6 +89,14 @@ export default function App() {
                     <Route path="/join" element={<JoinQueuePage />} />
                     <Route path="/ticket-status" element={<TicketStatusPage />} />
                     <Route path="/display" element={<PublicDisplayPage />} />
+                    <Route
+                      path="/verify-email"
+                      element={
+                        <ProtectedRoute>
+                          <VerifyEmailPage />
+                        </ProtectedRoute>
+                      }
+                    />
 
                     <Route
                       path="/customer-dashboard"

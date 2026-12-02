@@ -75,7 +75,7 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
         <Link
-          to="/settings"
+          to="/verify-email"
           className={`badge ${emailVerified ? 'badge--open' : 'badge--waiting'}`}
           title={t('emailVerificationStatusLabel')}
         >
