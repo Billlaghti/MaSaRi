@@ -156,6 +156,10 @@ describe('Authentication helpers & error mapping', () => {
     expect(mapFirebaseAuthError({ code: 'auth/invalid-credential' })).toBe('authInvalidCredentials');
     expect(mapFirebaseAuthError({ code: 'auth/user-not-found' })).toBe('authInvalidCredentials');
     expect(mapFirebaseAuthError({ code: 'auth/email-already-in-use' })).toBe('authEmailAlreadyInUse');
+    expect(mapFirebaseAuthError({ code: 'auth/email-already-exists' })).toBe('authEmailAlreadyInUse');
+    expect(mapFirebaseAuthError({ code: 'auth/missing-email' })).toBe('authInvalidEmail');
+    expect(mapFirebaseAuthError({ code: 'auth/missing-password' })).toBe('missingFields');
+    expect(mapFirebaseAuthError({ code: 'auth/credential-already-in-use' })).toBe('authAccountConflict');
     expect(mapFirebaseAuthError({ code: 'auth/operation-not-allowed' })).toBe('authEmailPasswordDisabled');
     expect(mapFirebaseAuthError({ code: 'auth/popup-closed-by-user' })).toBe('authPopupCancelled');
     expect(mapFirebaseAuthError({ code: 'auth/network-request-failed' })).toBe('authNetworkError');

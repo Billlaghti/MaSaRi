@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, reload, type User as FirebaseUser } from 'firebase/auth';
 import { auth, testConnection } from '../firebase/config';
 import {
   fetchUserPrivateInfo,
@@ -12,6 +12,7 @@ import {
   signInWithCredentials as signInWithCredentialsService,
   signInWithGooglePopup,
   signOutUser,
+  syncEmailVerificationWithFirestore,
 } from '../services/authService';
 import { getBusiness } from '../services/businessService';
 import {
@@ -115,26 +116,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const notifSessionStartRef = useRef(Date.now());
   const authSeqRef = useRef(0);
 
-  const loadUserRecords = useCallback(async (user: FirebaseUser): Promise<UserProfile | null> => {
-    const reqSeq = ++authSeqRef.current;
-    setProfileLoadError(null);
-    const [prof, priv] = await Promise.all([
-      fetchUserProfile(user.uid),
-      fetchUserPrivateInfo(user.uid).catch(() => null),
-    ]);
-    if (reqSeq !== authSeqRef.current) return null;
-    setProfile(prof);
-    setPrivateInfo(priv);
-    setEmailVerified(Boolean(user.emailVerified));
-    if (prof?.role === 'admin' && prof.businessId) {
-      const biz = await getBusiness(prof.businessId);
-      if (reqSeq !== authSeqRef.current) return prof;
-      setBusiness(biz);
-    } else {
-      setBusiness(null);
-    }
-    return prof;
-  }, []);
+  const loadUserRecords = useCallback(
+    async (
+      user: FirebaseUser,
+      options?: { refreshUnverified?: boolean }
+    ): Promise<UserProfile | null> => {
+      const reqSeq = ++authSeqRef.current;
+      setProfileLoadError(null);
+      if (options?.refreshUnverified && !user.emailVerified) {
+        await reload(user).catch(() => undefined);
+      }
+      const activeUser =
+        auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+      if (reqSeq !== authSeqRef.current) return null;
+
+      const [prof, priv] = await Promise.all([
+        fetchUserProfile(activeUser.uid),
+        fetchUserPrivateInfo(activeUser.uid).catch(() => null),
+      ]);
+      if (reqSeq !== authSeqRef.current) return null;
+
+      const verified = Boolean(activeUser.emailVerified);
+      let resolvedPriv = priv;
+      if (priv && Boolean(priv.emailVerified) !== verified) {
+        await syncEmailVerificationWithFirestore(activeUser, priv.emailVerified);
+        if (reqSeq !== authSeqRef.current) return null;
+        resolvedPriv = { ...priv, emailVerified: verified };
+      }
+
+      setFirebaseUser(activeUser);
+      setProfile(prof);
+      setPrivateInfo(resolvedPriv);
+      setEmailVerified(verified);
+      if (prof?.role === 'admin' && prof.businessId) {
+        const biz = await getBusiness(prof.businessId);
+        if (reqSeq !== authSeqRef.current) return prof;
+        setBusiness(biz);
+      } else {
+        setBusiness(null);
+      }
+      return prof;
+    },
+    []
+  );
 
   useEffect(() => {
     testConnection().catch(() => undefined);
@@ -164,7 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const seqAtStart = authSeqRef.current;
       setLoading(true);
       try {
-        await loadUserRecords(user);
+        await loadUserRecords(user, { refreshUnverified: !user.emailVerified });
       } catch (err) {
         if (seqAtStart === authSeqRef.current - 1 || auth.currentUser?.uid === user.uid) {
           setProfile(null);
@@ -343,8 +367,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const user = await signInWithCredentialsService(identifier, password);
         setFirebaseUser(user);
         setEmailVerified(Boolean(user.emailVerified));
-        const prof = await loadUserRecords(user);
-        return { user, profile: prof };
+        try {
+          const prof = await loadUserRecords(user);
+          return { user, profile: prof };
+        } catch (err) {
+          setProfileLoadError(err instanceof Error ? err.message : 'Unable to load profile');
+          throw err;
+        }
       } finally {
         authBusyRef.current = false;
         setLoading(false);
@@ -359,8 +388,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const user = await signInWithGooglePopup();
       setFirebaseUser(user);
       setEmailVerified(Boolean(user.emailVerified));
-      const prof = await loadUserRecords(user);
-      return { user, profile: prof };
+      try {
+        const prof = await loadUserRecords(user);
+        return { user, profile: prof };
+      } catch (err) {
+        setProfileLoadError(err instanceof Error ? err.message : 'Unable to load profile');
+        throw err;
+      }
     } finally {
       authBusyRef.current = false;
       setLoading(false);

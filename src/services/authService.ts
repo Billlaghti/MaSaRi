@@ -114,8 +114,12 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/invalid-login-credentials':
       return 'authInvalidCredentials';
     case 'auth/invalid-email':
+    case 'auth/missing-email':
       return 'authInvalidEmail';
+    case 'auth/missing-password':
+      return 'missingFields';
     case 'auth/email-already-in-use':
+    case 'auth/email-already-exists':
       return 'authEmailAlreadyInUse';
     case 'auth/weak-password':
       return 'authWeakPassword';
@@ -133,6 +137,7 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/popup-blocked':
       return 'authPopupBlocked';
     case 'auth/account-exists-with-different-credential':
+    case 'auth/credential-already-in-use':
       return 'authAccountConflict';
     case 'auth/requires-recent-login':
       return 'authRecentLoginRequired';
@@ -352,6 +357,24 @@ export async function sendVerificationEmailToCurrentUser(): Promise<void> {
   await sendEmailVerification(user);
 }
 
+export async function syncEmailVerificationWithFirestore(
+  user: FirebaseUser,
+  knownVerifiedInDb?: boolean
+): Promise<void> {
+  const verified = Boolean(user.emailVerified);
+  if (knownVerifiedInDb !== undefined && knownVerifiedInDb === verified) {
+    return;
+  }
+  const tokenRes = await user.getIdTokenResult().catch(() => null);
+  if (Boolean(tokenRes?.claims?.email_verified) !== verified) {
+    await user.getIdToken(true).catch(() => undefined);
+  }
+  await updateDoc(doc(db, 'users', user.uid, 'private', 'info'), {
+    emailVerified: verified,
+    updatedAt: serverTimestamp(),
+  }).catch(() => undefined);
+}
+
 export async function reloadVerificationStatus(): Promise<boolean> {
   const user = auth.currentUser;
   if (!user) return false;
@@ -359,11 +382,7 @@ export async function reloadVerificationStatus(): Promise<boolean> {
   const refreshed = auth.currentUser;
   if (!refreshed) return false;
   if (refreshed.emailVerified) {
-    await refreshed.getIdToken(true).catch(() => undefined);
-    await updateDoc(doc(db, 'users', refreshed.uid, 'private', 'info'), {
-      emailVerified: true,
-      updatedAt: serverTimestamp(),
-    }).catch(() => undefined);
+    await syncEmailVerificationWithFirestore(refreshed);
   }
   return Boolean(refreshed.emailVerified);
 }
@@ -422,6 +441,14 @@ export async function updateCustomerContact(
       privPatch.soundEnabled = patch.soundEnabled;
     }
     if (Object.keys(privPatch).length > 1) {
+      if (auth.currentUser?.uid === userId) {
+        const verified = Boolean(auth.currentUser.emailVerified);
+        const tokenRes = await auth.currentUser.getIdTokenResult().catch(() => null);
+        if (Boolean(tokenRes?.claims?.email_verified) !== verified) {
+          await auth.currentUser.getIdToken(true).catch(() => undefined);
+        }
+        privPatch.emailVerified = verified;
+      }
       await updateDoc(doc(db, 'users', userId, 'private', 'info'), privPatch);
     }
   } catch (error) {
