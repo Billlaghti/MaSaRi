@@ -77,16 +77,8 @@ export const LiveQueuePage: React.FC = () => {
     }
   };
 
-  const handleCallNext = async () => {
+  const executeCallNext = async (windowNumber: string) => {
     if (!business?.id || !selectedQueue || queueBusyRef.current) return;
-    const windowNumber = await promptDialog({
-      title: t('callNextTitle'),
-      label: t('windowNumber'),
-      placeholder: t('enterWindowNumber'),
-      defaultValue: selectedQueue.defaultWindow || '',
-    });
-    if (windowNumber === null) return;
-    if (queueBusyRef.current) return;
     queueBusyRef.current = true;
     setQueueBusy(true);
     try {
@@ -103,6 +95,22 @@ export const LiveQueuePage: React.FC = () => {
       queueBusyRef.current = false;
       setQueueBusy(false);
     }
+  };
+
+  const handleCallNext = async () => {
+    if (!business?.id || !selectedQueue || queueBusyRef.current) return;
+    const windowNumber = await promptDialog({
+      title: t('callNextTitle'),
+      label: t('windowNumber'),
+      placeholder: t('enterWindowNumber'),
+      defaultValue: selectedQueue.defaultWindow || '',
+    });
+    if (windowNumber === null) return;
+    await executeCallNext(windowNumber);
+  };
+
+  const handleDirectCall = async () => {
+    await executeCallNext('');
   };
 
   const handleToggleQueueStatus = async () => {
@@ -279,6 +287,20 @@ export const LiveQueuePage: React.FC = () => {
             >
               <span className="material-symbols-rounded">campaign</span>
               <span>{t('callNext')}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--secondary"
+              disabled={
+                queueBusy ||
+                selectedQueue.enabled === false ||
+                selectedQueue.status !== 'open' ||
+                heroWaiting.length === 0
+              }
+              onClick={handleDirectCall}
+            >
+              <span className="material-symbols-rounded">bolt</span>
+              <span>{t('directCall')}</span>
             </button>
             <button
               type="button"
