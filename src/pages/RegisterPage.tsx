@@ -367,6 +367,7 @@ export const RegisterPage: React.FC = () => {
               type="text"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
+              placeholder={t('fullNamePlaceholder')}
               autoComplete="name"
               required
               maxLength={100}
@@ -384,7 +385,11 @@ export const RegisterPage: React.FC = () => {
               type="text"
               value={username}
               onChange={(e) => setUsername(normalizeUsername(e.target.value))}
-              placeholder={roleChoice === 'admin' ? 'owner_name' : 'john_doe'}
+              placeholder={
+                roleChoice === 'admin'
+                  ? t('businessUsernamePlaceholder')
+                  : t('customerUsernamePlaceholder')
+              }
               autoComplete="username"
               maxLength={30}
               disabled={isBusy}
@@ -415,7 +420,7 @@ export const RegisterPage: React.FC = () => {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@example.com"
+                  placeholder={t('emailPlaceholder')}
                   autoComplete="email"
                   maxLength={200}
                   disabled={isBusy}

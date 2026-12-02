@@ -278,7 +278,7 @@ export const LoginPage: React.FC = () => {
                   type="email"
                   value={resetEmail}
                   onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="name@example.com"
+                  placeholder={t('emailPlaceholder')}
                   autoComplete="email"
                   disabled={resetSubmitting}
                   required
