@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MaSaRi — Firestore Integration, Data Consistency &amp; Security Audit</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --surface-alt: #f0f4f9;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #0f766e;
+      --accent-soft: #ccfbf1;
+      --green: #15803d;
+      --green-bg: #dcfce7;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --red: #b91c1c;
+      --red-bg: #fee2e2;
+      --slate: #334155;
+      --slate-bg: #e2e8f0;
+      --code-bg: #0f172a;
+      --code-fg: #e2e8f0;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --surface: #111827;
+        --surface-alt: #1e293b;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #1f2937;
+        --accent: #2dd4bf;
+        --accent-soft: rgba(45, 212, 191, 0.14);
+        --green: #4ade80;
+        --green-bg: rgba(74, 222, 128, 0.14);
+        --amber: #fbbf24;
+        --amber-bg: rgba(251, 191, 36, 0.14);
+        --red: #f87171;
+        --red-bg: rgba(248, 113, 113, 0.14);
+        --slate: #cbd5e1;
+        --slate-bg: rgba(148, 163, 184, 0.16);
+        --code-bg: #020617;
+        --code-fg: #e2e8f0;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+
+    header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 24px;
+      box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .meta-box {
+      background: var(--surface-alt);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+
+    .meta-box .label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .meta-box .value {
+      font-size: 13.5px;
+      font-weight: 600;
+      word-break: break-all;
+      margin-top: 2px;
+    }
+
+    .summary-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    .stat .num {
+      font-size: 26px;
+      font-weight: 800;
+      line-height: 1.1;
+    }
+
+    .stat .desc {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    nav.toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-bottom: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      align-items: center;
+    }
+
+    nav.toc strong {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
+    nav.toc a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    nav.toc a:hover { text-decoration: underline; }
+
+    section {
+      margin-bottom: 34px;
+    }
+
+    h2.section-heading {
+      font-size: 21px;
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      margin-bottom: 14px;
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 700;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .badge {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .badge-confirmed { background: var(--green-bg); color: var(--green); }
+    .badge-partial { background: var(--amber-bg); color: var(--amber); }
+    .badge-missing { background: var(--slate-bg); color: var(--slate); }
+    .badge-high { background: var(--red-bg); color: var(--red); }
+    .badge-medium { background: var(--amber-bg); color: var(--amber); }
+    .badge-low { background: var(--slate-bg); color: var(--slate); }
+
+    .field-row {
+      margin: 8px 0;
+      font-size: 14px;
+    }
+
+    .field-label {
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    ul {
+      margin: 6px 0 10px;
+      padding-left: 20px;
+    }
+
+    li {
+      margin: 4px 0;
+      font-size: 14px;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      background: var(--surface-alt);
+      padding: 1px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+    }
+
+    pre {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      padding: 14px 16px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.5;
+      margin: 10px 0;
+    }
+
+    pre code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: inherit;
+    }
+
+    .verdict-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 5px solid var(--accent);
+      border-radius: 14px;
+      padding: 22px 24px;
+    }
+
+    footer {
+      margin-top: 36px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+
+    @media print {
+      body { background: #ffffff; color: #0f172a; }
+      .card, header.hero, nav.toc, .stat, .verdict-box {
+        box-shadow: none;
+        break-inside: avoid;
+      }
+      nav.toc { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <span class="eyebrow">Read-Only Codebase &amp; Firestore Audit</span>
+      <h1>MaSaRi — Firebase Firestore Integration, Consistency &amp; Security Report</h1>
+      <p class="subtitle">
+        Comprehensive inspection of UI components, client services, Cloud Functions, provisioning scripts, schemas, and Firestore Security Rules. Zero application files or configurations were modified.
+      </p>
+
+      <div class="meta-grid">
+        <div class="meta-box">
+          <div class="label">Firebase Project ID</div>
+          <div class="value">gen-lang-client-0737037315</div>
+        </div>
+        <div class="meta-box">
+          <div class="label">Firestore Database ID</div>
+          <div class="value">ai-studio-ef0d3dab-49a4-4f35-b5d1-0ff7fea0119d</div>
+        </div>
+        <div class="meta-box">
+          <div class="label">Config Sources</div>
+          <div class="value">firebase-applet-config.json &amp; public/firebase-config.json</div>
+        </div>
+        <div class="meta-box">
+          <div class="label">Audit Scope</div>
+          <div class="value">src/, functions/, public/, scripts/, firestore.rules, firebase-blueprint.json</div>
+        </div>
+      </div>
+    </header>
+
+    <div class="summary-strip">
+      <div class="stat">
+        <div class="num" style="color: var(--green);">6</div>
+        <div class="desc">Core domains fully connected to Firestore</div>
+      </div>
+      <div class="stat">
+        <div class="num" style="color: var(--amber);">7</div>
+        <div class="desc">Partially connected or local/conditional areas</div>
+      </div>
+      <div class="stat">
+        <div class="num" style="color: var(--slate);">2</div>
+        <div class="desc">Not connected / unimplemented areas</div>
+      </div>
+      <div class="stat">
+        <div class="num" style="color: var(--red);">5</div>
+        <div class="desc">Security &amp; data-consistency findings</div>
+      </div>
+    </div>
+
+    <nav class="toc" aria-label="Sections">
+      <strong>Sections:</strong>
+      <a href="#sec-a">A. Fully Connected</a>
+      <a href="#sec-b">B. Partially Connected</a>
+      <a href="#sec-c">C. Not Connected</a>
+      <a href="#sec-d">D. Security &amp; Consistency</a>
+      <a href="#sec-e">E. Final Verdict</a>
+    </nav>
+
+    <!-- SECTION A -->
+    <section id="sec-a">
+      <h2 class="section-heading">A. Fully Connected to Firestore</h2>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">1. Firebase SDK &amp; Startup Connectivity Check</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/firebase/config.ts</code> (<code>db</code>, <code>auth</code>, <code>testConnection</code>, <code>handleFirestoreError</code>), <code>firebase-applet-config.json</code>, <code>src/context/AuthContext.tsx</code> (line 164).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Initializes Firestore against <code>firebaseConfig.firestoreDatabaseId</code> (<code>ai-studio-ef0d3dab-49a4-4f35-b5d1-0ff7fea0119d</code>), sets <code>browserLocalPersistence</code>, and runs <code>getDocFromServer(doc(db, 'test', 'connection'))</code> on startup.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Verifies that all client operations target the provisioned Enterprise Firestore database rather than <code>(default)</code> or mocked storage.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">2. Authentication, User Profiles, Username Index &amp; Private PII</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/authService.ts</code> (<code>resolveLoginEmail</code>, <code>signInWithCredentials</code>, <code>registerWithEmailPassword</code>, <code>registerBusinessWithEmailPassword</code>, <code>completeCustomerRegistration</code>, <code>completeBusinessRegistration</code>, <code>fetchUserProfile</code>, <code>fetchUserPrivateInfo</code>, <code>updateCustomerContact</code>, <code>syncEmailVerificationWithFirestore</code>), <code>src/context/AuthContext.tsx</code>, <code>src/pages/LoginPage.tsx</code>, <code>src/pages/RegisterPage.tsx</code>, <code>src/pages/CustomerDashboardPage.tsx</code>.</div>
+        <ul>
+          <li><strong>Username / Email Login:</strong> <code>LoginPage</code> &rarr; <code>signInWithCredentials</code> resolves username via <code>usernames/{username}</code>, authenticates with Firebase Auth, and loads <code>users/{uid}</code>, <code>users/{uid}/private/info</code>, and (for admins) <code>businesses/{businessId}</code>.</li>
+          <li><strong>Customer Registration:</strong> Atomically batch-writes <code>usernames/{username}</code>, <code>users/{uid}</code> (<code>role: 'customer'</code>), and <code>users/{uid}/private/info</code>, deleting the Auth user if the batch fails.</li>
+          <li><strong>Business/Admin Registration:</strong> Atomically batch-writes <code>usernames/{username}</code>, <code>companyUsernames/{code}</code>, <code>businesses/{bizId}</code>, <code>businesses/{bizId}/members/{uid}</code> (<code>role: 'owner'</code>), <code>users/{uid}</code> (<code>role: 'admin'</code>), and <code>users/{uid}/private/info</code>.</li>
+          <li><strong>Contact &amp; Alert Preferences:</strong> <code>CustomerDashboardPage</code> updates <code>fullName</code> on <code>users/{uid}</code> and <code>phone</code>, <code>notificationsEnabled</code>, <code>soundEnabled</code>, and <code>emailVerified</code> on <code>users/{uid}/private/info</code>.</li>
+        </ul>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Account identity, role isolation, PII, and customer notification preferences persist across sessions and devices in Firestore.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">3. Businesses, Company Codes, Branches &amp; Queues CRUD</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/businessService.ts</code> (<code>getBusiness</code>, <code>listBusinesses</code>, <code>updateBusinessProfile</code>, <code>changeCompanyUsername</code>, <code>subscribeBranches</code>, <code>createBranch</code>, <code>updateBranch</code>, <code>deleteBranch</code>, <code>subscribeQueues</code>, <code>createQueue</code>, <code>updateQueue</code>, <code>deleteQueue</code>), <code>src/pages/BranchesPage.tsx</code>, <code>src/pages/QueuesPage.tsx</code>, <code>src/pages/SettingsPage.tsx</code>.</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Admin pages use real-time <code>onSnapshot</code> listeners on <code>businesses/{bizId}/branches</code> and <code>queues</code>, execute Firestore mutations, sync <code>publicDisplay/{queueId}</code>, and atomically swap <code>companyUsernames/{code}</code> via <code>writeBatch</code>.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Multi-tenant business settings, branches, and queues are completely Firestore-backed.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">4. Ticket Creation, Atomic Queue Counters, Issued Activation &amp; Calling Codes</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/queueService.ts</code> (<code>createTicket</code>, <code>activateIssuedTicket</code>, <code>formatCallingCode</code>), <code>src/pages/JoinQueuePage.tsx</code>, <code>src/pages/CreateTicketPage.tsx</code>, <code>src/pages/EnterCodePage.tsx</code>, <code>src/pages/TicketStatusPage.tsx</code>.</div>
+        <ul>
+          <li><strong>Online Booking (<code>source: 'online'</code>):</strong> Transactionally reads <code>queues/{queueId}</code> and <code>branches/{branchId}</code>, increments <code>ticketCounter</code>, creates <code>businesses/{bizId}/tickets/{ticketId}</code> (<code>status: 'waiting'</code>), <code>ticketCodes/{code}</code>, and <code>users/{uid}/ticketRefs/{ticketId}</code>.</li>
+          <li><strong>Admin Issued MaSaRi-Customer Ticket (<code>source: 'walkin', immediateWalkin: false</code>):</strong> Creates <code>tickets/{ticketId}</code> and <code>ticketCodes/{code}</code> with <code>status: 'issued'</code>, <code>queueNumber: null</code>, no <code>callingCode</code>, and does not increment <code>ticketCounter</code>.</li>
+          <li><strong>Customer Activation (<code>activateIssuedTicket</code>):</strong> Transactionally transitions <code>issued</code> &rarr; <code>waiting</code>, increments <code>queue.ticketCounter</code>, sets <code>lastActivatedCode</code>, assigns <code>queueNumber</code> and <code>joinedAt</code> on both <code>tickets/{ticketId}</code> and <code>ticketCodes/{code}</code>, and writes <code>users/{uid}/ticketRefs/{ticketId}</code> when signed in.</li>
+          <li><strong>Admin Walk-in Customer Ticket (<code>source: 'walkin', immediateWalkin: true</code>):</strong> Atomically increments the same <code>ticketCounter</code>, creates <code>status: 'waiting'</code> with immutable <code>callingCode = formatCallingCode(queueNumber)</code> on <code>tickets/{ticketId}</code> and <code>ticketCodes/{code}</code>, omits <code>customerId</code>/<code>ticketRefs</code>, and calls <code>syncPublicDisplay</code>.</li>
+        </ul>
+        <div class="field-row"><span class="field-label">Why it matters:</span> All active ticket types share a single sequential transaction counter without code or number collisions.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">5. Live Queue, Public Display, Customer Tracking, History &amp; Analytics</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/queueService.ts</code> (<code>callNextTicket</code>, <code>recallTicket</code>, <code>startServingTicket</code>, <code>skipTicket</code>, <code>completeTicket</code>, <code>cancelTicket</code>, <code>moveTicketToQueue</code>, <code>setTicketPriority</code>, <code>syncPublicDisplay</code>), <code>src/pages/LiveQueuePage.tsx</code>, <code>src/pages/PublicDisplayPage.tsx</code>, <code>src/pages/TicketStatusPage.tsx</code>, <code>src/pages/CustomerDashboardPage.tsx</code>, <code>src/pages/TicketHistoryPage.tsx</code>, <code>src/pages/DashboardPage.tsx</code>, <code>src/pages/ReportsPage.tsx</code>.</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Live Queue transactions update both <code>businesses/{bizId}/tickets/{id}</code> and <code>ticketCodes/{code}</code>, then update <code>publicDisplay/{queueId}</code> and <code>notifications/*</code>. <code>PublicDisplayPage</code> and <code>TicketStatusPage</code> consume real-time <code>onSnapshot</code> streams; <code>DashboardPage</code>, <code>ReportsPage</code>, and <code>TicketHistoryPage</code> (which filters <code>source === 'walkin'</code>) compute all metrics directly from live Firestore collections.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Real-time operations and reporting rely strictly on live Firestore state with zero mock analytics.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">6. In-App Customer Notifications &amp; Read State</h3>
+          <div class="badges"><span class="badge badge-confirmed">Confirmed</span></div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/notificationService.ts</code>, <code>src/context/AuthContext.tsx</code> (lines 260–316), <code>src/components/common/NotificationsDrawer.tsx</code>.</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Queue events upsert deduplicated docs at <code>businesses/{bizId}/notifications/{ticketId}_{type}</code>. <code>AuthContext</code> listens across all businesses referenced in <code>users/{uid}/ticketRefs</code>, fires toasts/chimes/foreground browser notifications, and persists <code>read: true</code> via <code>markNotificationRead</code> / <code>markAllNotificationsRead</code>.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Notification history and unread badges sync across devices via Firestore.</div>
+      </div>
+    </section>
+
+    <!-- SECTION B -->
+    <section id="sec-b">
+      <h2 class="section-heading">B. Partially Connected</h2>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">1. Online Bookings, Issued Activations &amp; Customer Cancellations Do Not Refresh <code>publicDisplay/{queueId}</code></h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">Partial Sync</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/queueService.ts</code> (<code>createTicket</code> lines 448–460 &amp; 577–598; <code>activateIssuedTicket</code> lines 663–668 &amp; 735–751; <code>cancelTicket</code> lines 1064–1067), <code>src/pages/JoinQueuePage.tsx</code> (lines 152, 400), <code>src/pages/CustomerDashboardPage.tsx</code> (lines 184–198), <code>src/pages/PublicDisplayPage.tsx</code>, <code>firestore.rules</code> (lines 832–837), <code>functions/src/index.ts</code>.</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> <code>firestore.rules</code> limits <code>publicDisplay/{queueId}</code> writes strictly to <code>isBusinessStaff(businessId)</code>. Consequently, customer online bookings, issued-ticket activations, and customer self-cancellations (<code>asStaff = false</code>) never call <code>syncPublicDisplay</code>, and <code>functions/src/index.ts</code> has no Firestore trigger on <code>tickets</code> to update <code>publicDisplay</code> server-side.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Until an admin/staff triggers a queue or walk-in action (or opens <code>PublicDisplayPage</code> as admin), <code>publicDisplay.waitingCount</code> and <code>nextNumber</code> stay stale—affecting <code>JoinQueuePage</code> wait counts, standalone TV screens, and <code>queue.maxSize</code> enforcement (which reads <code>publicDisplay.waitingCount</code> inside transactions).</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">2. Web Push (FCM) Token Registration Conditional on <code>VITE_FIREBASE_VAPID_KEY</code></h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">Conditional</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/services/messagingService.ts</code> (lines 5, 94–145), <code>.env.example</code> (line 10), <code>public/firebase-messaging-sw.js</code>, <code>functions/src/index.ts</code> (<code>dispatchNotificationPush</code> lines 331–431).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> <code>registerWebPushToken</code> writes to <code>users/{uid}/fcmTokens/{docId}</code> only when <code>VITE_FIREBASE_VAPID_KEY</code> is set; <code>.env.example</code> leaves it blank by default, returning <code>browser_enabled_no_vapid</code> (foreground browser notifications work while the tab is open, but no FCM token is persisted). Also, <code>dispatchNotificationPush</code> does not check <code>users/{uid}/private/info.notificationsEnabled</code> before sending background push.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Background FCM push notifications require configuring <code>VITE_FIREBASE_VAPID_KEY</code> and deploying Cloud Functions, and server-side push currently ignores user opt-out preferences.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">3. Multi-Staff Membership Subcollection (<code>businesses/{bizId}/members</code>)</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">Backend/Rules Only</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>firestore.rules</code> (lines 63–69, 478–504), <code>firebase-blueprint.json</code> (lines 102–114), <code>src/services/authService.ts</code> (lines 615–621), <code>src/context/AuthContext.tsx</code> (line 151).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Rules and schema support <code>owner</code> and <code>staff</code> membership docs, and business signup writes the owner doc, but no UI or service exists to invite, view, or remove staff members—and <code>users/{uid}.role</code> / <code>businessId</code> are immutable in rules after creation.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Multi-staff management is modeled in Firestore rules/schema but unexposed in the application UI.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">4. Admin Alerts Are Transient &amp; In-Memory Only (Unused Admin Push Button)</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">In-Memory Alerts</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/context/AuthContext.tsx</code> (lines 318–360), <code>src/pages/SettingsPage.tsx</code> (lines 113–126, 278–286), <code>functions/src/index.ts</code> (line 350).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Admin alerts for new online tickets use an in-memory <code>knownIds</code> <code>Set</code> + <code>baselineTs</code> on <code>subscribeBusinessTickets</code>. No persistent admin notification inbox exists, and while <code>SettingsPage</code> lets admins save an FCM token to <code>users/{adminUid}/fcmTokens</code>, <code>dispatchNotificationPush</code> only sends for customer-addressed notifications (<code>data.customerId</code>).</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Admins only receive live alerts for online bookings arriving while their session is open, and admin background push is not wired on the server.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">5. UI Theme &amp; Language Preferences Stored in <code>localStorage</code></h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">LocalStorage</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/context/I18nContext.tsx</code>, <code>src/context/ThemeContext.tsx</code> (<code>masari_ui_prefs</code>), <code>src/pages/SettingsPage.tsx</code>.</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> <code>lang</code> (<code>'en' | 'ar'</code>) and <code>theme</code> (<code>'dark' | 'light'</code>) are persisted solely in <code>localStorage['masari_ui_prefs']</code>.</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> UI theme and language apply immediately before auth, but do not sync across devices.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">6. Unauthenticated Guest Ticket Session Shortcut in <code>localStorage</code></h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">LocalStorage Pointer</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/utils/ticketSession.ts</code> (<code>masari_ticket_session</code>), <code>src/App.tsx</code> (lines 58–68), <code>src/pages/TicketStatusPage.tsx</code> (lines 52–80).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Saves <code>{ ticketId, businessId, code, createdAt }</code> locally for unauthenticated guests; live ticket data is fetched from Firestore (<code>ticketCodes/{code}</code> + <code>publicDisplay/{queueId}</code>).</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Enables guest page reloads without auth, though clearing browser data removes the shortcut (still recoverable via ticket code).</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">7. Orders Mode (<code>businessMode: 'orders'</code>)</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-partial">Placeholder Only</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>src/types/models.ts</code> (line 4), <code>src/pages/RegisterPage.tsx</code> (lines 534–543), <code>src/pages/SettingsPage.tsx</code> (lines 140–145), <code>firestore.rules</code> (line 156).</div>
+        <div class="field-row"><span class="field-label">Data Flow:</span> Schema and rules accept <code>'orders'</code>, but the registration toggle is <code>disabled</code> (<code>"Orders (coming soon)"</code>) and no order collections, services, or views exist.</div>
+      </div>
+    </section>
+
+    <!-- SECTION C -->
+    <section id="sec-c">
+      <h2 class="section-heading">C. Not Connected</h2>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">1. Subscriptions, Plans &amp; Billing Data</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-missing">Not Implemented</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Evidence:</span> Full-repo search across <code>src/</code>, <code>functions/</code>, <code>public/</code>, <code>scripts/</code>, <code>firestore.rules</code>, and <code>firebase-blueprint.json</code> shows zero collections, types, rules, or UI for subscriptions, pricing tiers, or billing.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">2. Client-Side Default Account Auto-Provisioning</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-missing">Server / CLI Only</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Symbols:</span> <code>functions/src/index.ts</code> (<code>provisionDefaultAccounts</code>, lines 300–324), <code>scripts/provision-default-accounts.mjs</code>.</div>
+        <div class="field-row"><span class="field-label">Evidence:</span> Default accounts (<code>admin@masari.app</code> / <code>biz_masari_default</code> and <code>customer@masari.app</code>) are never provisioned by the frontend client; provisioning exists only in a verified-admin callable Cloud Function and an Admin SDK CLI script.</div>
+      </div>
+    </section>
+
+    <!-- SECTION D -->
+    <section id="sec-d">
+      <h2 class="section-heading">D. Security and Data Consistency</h2>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">1. Unconstrained <code>ticketCounter</code> Increment Rule on Open Queues</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-high">High Risk</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">File / Rule:</span> <code>firestore.rules</code> lines 568–574 (<code>businesses/{businessId}/queues/{queueId}</code> &rarr; <code>allow update</code>).</div>
+        <pre><code>|| (
+  isSignedIn()
+  && existing().enabled == true
+  && existing().status == 'open'
+  && incoming().ticketCounter == existing().ticketCounter + 1
+  && incoming().diff(existing()).affectedKeys().hasOnly(['ticketCounter', 'updatedAt'])
+)</code></pre>
+        <div class="field-row"><span class="field-label">Why it matters:</span> Unlike the <code>activateIssuedTicket</code> branch (lines 575–588, which validates <code>lastActivatedCode</code> and <code>getAfter(ticketCodes/...)</code>), this branch does not require <code>existsAfter</code> on any created ticket. Any signed-in user can increment <code>ticketCounter</code> standalone on any open queue in any business, inflating sequential ticket numbers or causing gaps.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">2. <code>queue.maxSize</code> Not Enforced in Rules &amp; Bypassed by Stale <code>publicDisplay</code></h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-medium">Medium Risk</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Rules:</span> <code>firestore.rules</code> (lines 614–669), <code>src/services/queueService.ts</code> (lines 448–460, 663–668).</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> <code>firestore.rules</code> checks <code>queue.status == 'open'</code> and <code>ticketCounter == queueNumber</code>, but never validates <code>maxSize</code>. Combined with stale <code>publicDisplay.waitingCount</code> during online bookings and issued-ticket activations, queues can exceed configured capacity.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">3. Unauthenticated / Signed-In Activation &amp; Claiming of <code>issued</code> Tickets by Code</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-medium">Medium Risk</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">Files / Rules:</span> <code>firestore.rules</code> (lines 575–588, 720–757, 849, 899–914), <code>src/services/queueService.ts</code> (<code>activateIssuedTicket</code> lines 616–752).</div>
+        <div class="field-row"><span class="field-label">Why it matters:</span> <code>ticketCodes/{code}</code> permits public single-doc <code>get</code> (list is disabled), and <code>activateIssuedTicket</code> lets unauthenticated callers activate <code>issued</code> tickets—and lets signed-in users attach their own <code>customerId</code> (line 745)—without a secondary secret/PIN. Guessing a 3-character suffix under a known company prefix could prematurely activate or claim someone else's unactivated ticket.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">4. Non-Atomic Stage-2 <code>syncPublicDisplay</code> Race, Minor <code>callNextTicket</code> Race &amp; Orphaned Deletes</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-medium">Medium Consistency</span>
+          </div>
+        </div>
+        <ul>
+          <li><strong><code>syncPublicDisplay</code> outside transaction (<code>queueService.ts:262-298</code>):</strong> Concurrent staff mutations on the same queue run post-transaction <code>getDocs</code> + <code>setDoc</code> asynchronously, allowing an older snapshot to overwrite a newer one briefly.</li>
+          <li><strong><code>callNextTicket</code> candidate fetch (<code>queueService.ts:761-796</code>):</strong> Pre-fetches waiting candidates before <code>runTransaction</code>. Atomic <code>tx.get</code> prevents double-calling the same ticket, though a newly arrived priority ticket created mid-flight would not be in the pre-fetched list.</li>
+          <li><strong>Orphaned historical data on delete (<code>businessService.ts:216-223, 328-336</code>):</strong> Deleting a branch or queue does not cascade-delete or block when child <code>queues</code>, <code>tickets</code>, <code>notifications</code>, or <code>ticketCodes</code> exist (<code>tickets</code>/<code>notifications</code>/<code>ticketCodes</code> disallow delete in rules).</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">5. Intentional Public &amp; Cross-Tenant Read Surfaces vs. Strict PII Isolation</h3>
+          <div class="badges">
+            <span class="badge badge-confirmed">Confirmed</span>
+            <span class="badge badge-low">Low / Design Trade-off</span>
+          </div>
+        </div>
+        <div class="field-row"><span class="field-label">File / Rules:</span> <code>firestore.rules</code> (lines 320–322, 335–410, 437–439, 508–509, 537–538, 598–613, 764–780, 830–850).</div>
+        <div class="field-row"><span class="field-label">Findings:</span> <code>usernames/{username}</code> allows public <code>get</code> (not <code>list</code>) for pre-login username resolution, exposing <code>{ email, uid }</code> for a known username. <code>businesses</code>, <code>branches</code>, and <code>queues</code> allow signed-in reads for <code>JoinQueuePage</code> discovery (and single-doc <code>queues</code> <code>get</code> is public for guest activation). Meanwhile, <code>users/{uid}</code>, <code>users/{uid}/private/info</code> (enforcing <code>emailVerified == token.email_verified</code>), <code>tickets</code>, <code>notifications</code>, and <code>members</code> enforce strict owner / customer / business-staff isolation.</div>
+      </div>
+    </section>
+
+    <!-- SECTION E -->
+    <section id="sec-e">
+      <h2 class="section-heading">E. Final Verdict</h2>
+      <div class="verdict-box">
+        <p style="margin-top: 0;">
+          <strong>Overall Assessment:</strong> MaSaRi's core queue, ticketing, authentication, branch/queue management, analytics, and in-app notification workflows are <strong>genuinely connected to Firebase Firestore</strong> with real-time <code>onSnapshot</code> listeners and atomic <code>runTransaction</code> / <code>writeBatch</code> operations.
+        </p>
+        <p style="margin-bottom: 8px;"><strong>Recommended Next Priorities (No Changes Made During Audit):</strong></p>
+        <ol style="margin: 0; padding-left: 20px;">
+          <li>Add a Firestore Cloud Function trigger on <code>businesses/{bizId}/tickets/{ticketId}</code> to recompute <code>publicDisplay/{queueId}</code> server-side so online bookings, QR activations, and customer cancellations stay synced and enforce <code>maxSize</code>.</li>
+          <li>Harden the <code>queues</code> <code>ticketCounter + 1</code> security rule (e.g., bind it with a tracked ticket ID or move online counter + display updates into a server callable/transaction).</li>
+          <li>Configure <code>VITE_FIREBASE_VAPID_KEY</code>, deploy <code>functions</code>, and enforce <code>notificationsEnabled</code> inside <code>dispatchNotificationPush</code> if background FCM Web Push is needed in production.</li>
+          <li>Build UI for <code>businesses/{bizId}/members</code> staff management and <code>orders</code> mode when those capabilities are ready to launch.</li>
+        </ol>
+      </div>
+    </section>
+
+    <footer>
+      Generated strictly from read-only inspection of the MaSaRi workspace (<code>masari-firestore-audit-report.html</code>).
+    </footer>
+  </div>
+</body>
+</html>
