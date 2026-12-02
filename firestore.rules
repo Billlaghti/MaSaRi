@@ -50,6 +50,10 @@ service cloud.firestore {
       return code is string && code.size() >= 1 && code.size() <= 12 && code.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCallingCode(code) {
+      return code is string && code.size() >= 1 && code.size() <= 12 && code.matches('^[0-9]{1,12}$');
+    }
+
     function isBusinessOwner(businessId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/businesses/$(businessId))
@@ -214,7 +218,7 @@ service cloud.firestore {
           'source', 'createdBy', 'priority', 'joinedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'businessId', 'queueId', 'branchId', 'number', 'queueNumber', 'status', 'source',
+          'businessId', 'queueId', 'branchId', 'number', 'queueNumber', 'callingCode', 'status', 'source',
           'customerId', 'customerName', 'createdBy', 'priority', 'window',
           'joinedAt', 'calledAt', 'servingAt', 'completedAt', 'cancelledAt',
           'createdAt', 'updatedAt'
@@ -224,6 +228,7 @@ service cloud.firestore {
         && isValidId(data.branchId)
         && data.number is string && data.number.size() >= 1 && data.number.size() <= 12
         && (!('queueNumber' in data) || data.queueNumber == null || (data.queueNumber is number && data.queueNumber >= 1))
+        && (!('callingCode' in data) || isValidCallingCode(data.callingCode))
         && data.status in ['issued', 'waiting', 'called', 'serving', 'completed', 'cancelled']
         && data.source in ['online', 'walkin']
         && (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128))
@@ -289,7 +294,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'code', 'ticketId', 'businessId', 'queueId', 'businessName',
           'branchName', 'branchNameAr', 'queueName', 'queueNameAr',
-          'queueNumber', 'status', 'window', 'joinedAt', 'updatedAt'
+          'queueNumber', 'callingCode', 'status', 'window', 'joinedAt', 'updatedAt'
         ])
         && data.code == code
         && isValidTicketCode(data.code)
@@ -302,6 +307,7 @@ service cloud.firestore {
         && (!('queueName' in data) || (data.queueName is string && data.queueName.size() <= 100))
         && (!('queueNameAr' in data) || (data.queueNameAr is string && data.queueNameAr.size() <= 100))
         && (!('queueNumber' in data) || data.queueNumber == null || (data.queueNumber is number && data.queueNumber >= 1))
+        && (!('callingCode' in data) || isValidCallingCode(data.callingCode))
         && data.status in ['issued', 'waiting', 'called', 'serving', 'completed', 'cancelled']
         && (!('window' in data) || (data.window is string && data.window.size() <= 20))
         && data.joinedAt is number && data.joinedAt > 0
@@ -624,10 +630,23 @@ service cloud.firestore {
                   incoming().source == 'walkin'
                   && incoming().status == 'issued'
                   && (!('queueNumber' in incoming()) || incoming().queueNumber == null)
+                  && !('callingCode' in incoming())
+                )
+                || (
+                  incoming().source == 'walkin'
+                  && incoming().status == 'waiting'
+                  && (!('customerId' in incoming()) || incoming().customerId == '')
+                  && 'callingCode' in incoming()
+                  && isValidCallingCode(incoming().callingCode)
+                  && 'queueNumber' in incoming()
+                  && incoming().queueNumber is number
+                  && incoming().queueNumber >= 1
+                  && getAfter(/databases/$(database)/documents/businesses/$(businessId)/queues/$(incoming().queueId)).data.ticketCounter == incoming().queueNumber
                 )
                 || (
                   incoming().source == 'online'
                   && incoming().status == 'waiting'
+                  && !('callingCode' in incoming())
                   && 'queueNumber' in incoming()
                   && incoming().queueNumber is number
                   && incoming().queueNumber >= 1
@@ -640,6 +659,7 @@ service cloud.firestore {
               && incoming().customerId == request.auth.uid
               && incoming().status == 'waiting'
               && incoming().priority == false
+              && !('callingCode' in incoming())
               && (!('window' in incoming()) || incoming().window == '')
               && 'queueNumber' in incoming()
               && incoming().queueNumber is number
@@ -654,6 +674,7 @@ service cloud.firestore {
           && incoming().businessId == existing().businessId
           && incoming().number == existing().number
           && incoming().source == existing().source
+          && incoming().get('callingCode', '') == existing().get('callingCode', '')
           && incoming().createdBy == existing().createdBy
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -837,13 +858,15 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.number == incoming().code
         && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.queueId == incoming().queueId
         && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.status == incoming().status
-        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.get('queueNumber', null) == incoming().get('queueNumber', null);
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.get('queueNumber', null) == incoming().get('queueNumber', null)
+        && getAfter(/databases/$(database)/documents/businesses/$(incoming().businessId)/tickets/$(incoming().ticketId)).data.get('callingCode', '') == incoming().get('callingCode', '');
 
       allow update: if isValidTicketCode(code)
         && isValidTicketCodeIndex(incoming(), code)
         && incoming().code == existing().code
         && incoming().ticketId == existing().ticketId
         && incoming().businessId == existing().businessId
+        && incoming().get('callingCode', '') == existing().get('callingCode', '')
         && incoming().updatedAt == request.time
         && !(existing().status in ['completed', 'cancelled'])
         && (

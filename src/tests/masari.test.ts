@@ -10,6 +10,8 @@ import {
 } from '../services/businessService';
 import {
   computeQueueStats,
+  formatCallingCode,
+  isNonAppWalkinTicket,
   isValidStatusTransition,
   positionInQueue,
   sortActiveTickets,
@@ -299,6 +301,17 @@ describe('Queue ticket sorting, stats, and positioning', () => {
     expect(isValidStatusTransition('called', 'cancelled', 'customer')).toBe(true);
     expect(isValidStatusTransition('serving', 'cancelled', 'customer')).toBe(false);
     expect(isValidStatusTransition('waiting', 'called', 'customer')).toBe(false);
+  });
+
+  it('formats zero-padded calling codes and distinguishes non-app walk-in tickets cleanly', () => {
+    expect(formatCallingCode(1)).toBe('001');
+    expect(formatCallingCode(24)).toBe('024');
+    expect(formatCallingCode(105)).toBe('105');
+    expect(formatCallingCode(1234)).toBe('1234');
+
+    expect(isNonAppWalkinTicket({ callingCode: '024' })).toBe(true);
+    expect(isNonAppWalkinTicket({ callingCode: '024', customerId: 'cust_1' })).toBe(false);
+    expect(isNonAppWalkinTicket({})).toBe(false);
   });
 });
 

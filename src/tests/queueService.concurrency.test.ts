@@ -189,8 +189,10 @@ import {
   completeTicket,
   createTicket,
   findTicketByCode,
+  formatCallingCode,
   getTicket,
   moveTicketToQueue,
+  recallTicket,
   setTicketPriority,
   skipTicket,
   startServingTicket,
@@ -600,5 +602,117 @@ describe('queueService transactional integrity & race condition prevention', () 
     await setTicketPriority('biz_1', 'tk_10', false, 'q_2');
     expect(store.get('businesses/biz_1/tickets/tk_10')?.status).toBe('completed');
     expect(store.get('businesses/biz_1/tickets/tk_10')?.priority).toBe(true);
+  });
+
+  it('creates immediate Walk-in Customer tickets with atomic callingCode sharing queue counter, enforces maxSize, suppresses customer notifications, and keeps callingCode immutable', async () => {
+    // Mix concurrent immediate walk-ins and online booking sharing the exact same counter
+    const [w1, w2, online1] = await Promise.all([
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'walkin',
+        customerName: 'Walkin One',
+        immediateWalkin: true,
+      }),
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'walkin',
+        immediateWalkin: true,
+      }),
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'online',
+        customerId: 'cust_mix',
+      }),
+    ]);
+
+    const assignedQueueNumbers = [w1.queueNumber, w2.queueNumber, online1.queueNumber].sort(
+      (a, b) => (a || 0) - (b || 0)
+    );
+    expect(assignedQueueNumbers).toEqual([1, 2, 3]);
+    expect(store.get('businesses/biz_1/queues/q_1')?.ticketCounter).toBe(3);
+
+    expect(w1.status).toBe('waiting');
+    expect(w1.callingCode).toBe(formatCallingCode(w1.queueNumber!));
+    expect(w1.customerId).toBeUndefined();
+    expect(w1.customerName).toBe('Walkin One');
+    expect(store.get(`ticketCodes/${w1.number}`)?.callingCode).toBe(w1.callingCode);
+
+    expect(w2.status).toBe('waiting');
+    expect(w2.callingCode).toBe(formatCallingCode(w2.queueNumber!));
+    expect(w2.callingCode).not.toBe(w1.callingCode);
+
+    // Online ticket in the same queue never gets a callingCode, while receiving its customer notification
+    expect(online1.callingCode).toBeUndefined();
+    expect(store.get(`businesses/biz_1/notifications/${online1.id}_created`)?.type).toBe('created');
+    expect(store.get(`businesses/biz_1/notifications/${w1.id}_created`)).toBeUndefined();
+    expect(store.get(`businesses/biz_1/notifications/${w2.id}_created`)).toBeUndefined();
+
+    // Enforce maxSize on immediate walk-in creation
+    const q1 = store.get('businesses/biz_1/queues/q_1')!;
+    store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 3 });
+    await syncPublicDisplay('biz_1', 'q_1');
+    await expect(
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'walkin',
+        immediateWalkin: true,
+      })
+    ).rejects.toThrow('queueFull');
+
+    // Enforce paused queue check on immediate walk-in creation
+    store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 10, status: 'paused' });
+    await expect(
+      createTicket({
+        businessId: 'biz_1',
+        queueId: 'q_1',
+        source: 'walkin',
+        immediateWalkin: true,
+      })
+    ).rejects.toThrow('Queue is not open');
+
+    // Reopen queue and verify callingCode stays 100% immutable across priority, call, skip, recall, serve, move, complete
+    store.set('businesses/biz_1/queues/q_1', { ...q1, maxSize: 10, status: 'open', ticketCounter: 3 });
+    const origCode1 = w1.callingCode;
+    await setTicketPriority('biz_1', w1.id, true, 'q_1');
+    expect(store.get(`businesses/biz_1/tickets/${w1.id}`)?.callingCode).toBe(origCode1);
+
+    const called = await callNextTicket('biz_1', 'q_1', '4');
+    expect(called?.id).toBe(w1.id);
+    expect(called?.callingCode).toBe(origCode1);
+    expect(store.get(`businesses/biz_1/notifications/${w1.id}_called`)).toBeUndefined();
+
+    await recallTicket('biz_1', called!);
+    expect(store.get(`businesses/biz_1/notifications/${w1.id}_recalled`)).toBeUndefined();
+
+    await skipTicket('biz_1', called!);
+    expect(store.get(`businesses/biz_1/tickets/${w1.id}`)?.callingCode).toBe(origCode1);
+    expect(store.get(`businesses/biz_1/notifications/${w1.id}_skipped`)).toBeUndefined();
+
+    await moveTicketToQueue('biz_1', { ...w1, status: 'waiting' }, {
+      id: 'q_2',
+      businessId: 'biz_1',
+      branchId: 'br_2',
+      name: 'Lab Desk',
+      prefix: 'WL',
+      avgServiceMin: 8,
+      maxSize: 10,
+      status: 'open',
+      enabled: true,
+      ticketCounter: 0,
+    });
+    expect(store.get(`businesses/biz_1/tickets/${w1.id}`)?.callingCode).toBe(origCode1);
+    expect(store.get(`ticketCodes/${w1.number}`)?.callingCode).toBe(origCode1);
+
+    const calledInQ2 = await callNextTicket('biz_1', 'q_2', '2');
+    expect(calledInQ2?.callingCode).toBe(origCode1);
+    await startServingTicket('biz_1', calledInQ2!);
+    await completeTicket('biz_1', { ...calledInQ2!, status: 'serving' });
+    expect(store.get(`businesses/biz_1/tickets/${w1.id}`)?.callingCode).toBe(origCode1);
+    expect(store.get(`ticketCodes/${w1.number}`)?.callingCode).toBe(origCode1);
+    expect(store.get(`businesses/biz_1/notifications/${w1.id}_completed`)).toBeUndefined();
   });
 });

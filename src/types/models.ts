@@ -34,6 +34,8 @@ export const SCHEMA_LIMITS = {
   MAX_WINDOW_LEN: 20,
   MAX_PREFIX_LEN: 4,
   MAX_TICKET_NUMBER_LEN: 12,
+  MAX_CALLING_CODE_LEN: 12,
+  CALLING_CODE_PATTERN: /^[0-9]{1,12}$/,
   MAX_COMPANY_CODE_LEN: 3,
   MIN_AVG_SERVICE_MIN: 1,
   MAX_AVG_SERVICE_MIN: 240,
@@ -138,6 +140,7 @@ export interface Ticket {
   branchId: string;
   number: string;
   queueNumber?: number | null;
+  callingCode?: string;
   status: TicketStatus;
   source: TicketSource;
   customerId?: string;
@@ -198,6 +201,7 @@ export interface TicketCodeIndex {
   queueName?: string;
   queueNameAr?: string;
   queueNumber?: number | null;
+  callingCode?: string;
   status: TicketStatus;
   window?: string;
   joinedAt: number;

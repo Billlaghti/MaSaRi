@@ -146,6 +146,7 @@ export const TicketHistoryPage: React.FC = () => {
                     </div>
                     <div className="muted" style={{ fontSize: 12 }}>
                       {bName} · {qName}
+                      {ticket.callingCode ? ` · ${t('callingCode')}: ${ticket.callingCode}` : ''}
                       {ticket.customerName ? ` · ${ticket.customerName}` : ''}
                     </div>
                     <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>

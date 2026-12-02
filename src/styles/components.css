@@ -355,6 +355,32 @@ html:not([dir="rtl"]) .toggle-switch input:checked + .toggle-switch__track::befo
 }
 .ticket-qr canvas { width: 100%; height: 100%; display: block; }
 
+/* ---------- Walk-in Calling Code stub ---------- */
+.walkin-calling-stub {
+  border-top: 1.5px dashed var(--border);
+  padding-top: 16px;
+  text-align: center;
+}
+.walkin-calling-stub__label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text-secondary);
+}
+.walkin-calling-stub__code {
+  font-family: var(--font-display);
+  font-size: 40px;
+  font-weight: 700;
+  color: var(--accent-teal);
+  line-height: 1.15;
+  margin: 6px 0;
+}
+.walkin-calling-stub__note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
 /* ---------- Print-only ticket receipt ---------- */
 .print-ticket { display: none; }
 @media print {
@@ -372,11 +398,17 @@ html:not([dir="rtl"]) .toggle-switch input:checked + .toggle-switch__track::befo
   .print-ticket__row { display: flex; justify-content: space-between; font-size: 11px; margin: 3px 0; }
   .print-ticket__qr { margin: 10px auto; width: 120px; height: 120px; }
   .print-ticket__qr canvas { width: 100%; height: 100%; }
+  .print-ticket__cut { border-top: 1.5px dashed #000; margin: 14px 0 10px; }
+  .print-ticket__calling { padding: 4px 0 6px; }
+  .print-ticket__calling-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; }
+  .print-ticket__calling-code { font-size: 36px; font-weight: 700; letter-spacing: 2px; margin: 4px 0 6px; }
+  .print-ticket__calling-note { font-size: 10.5px; line-height: 1.4; }
   .print-ticket__footer { font-size: 10px; margin-top: 8px; }
   @page { margin: 4mm; size: 80mm auto; }
 }
 @media print and (max-width: 58mm) {
   .print-ticket__number { font-size: 30px; }
+  .print-ticket__calling-code { font-size: 28px; }
   @page { size: 58mm auto; }
 }
 

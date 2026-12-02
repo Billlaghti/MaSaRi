@@ -45,6 +45,14 @@ function randomSuffix(length = 3): string {
   return out;
 }
 
+export function formatCallingCode(queueNumber: number): string {
+  return String(Math.max(1, Math.floor(queueNumber))).padStart(3, '0');
+}
+
+export function isNonAppWalkinTicket(ticket: Pick<Ticket, 'callingCode' | 'customerId'>): boolean {
+  return Boolean(ticket.callingCode && !ticket.customerId);
+}
+
 export function isValidStatusTransition(
   from: Ticket['status'],
   to: Ticket['status'],
@@ -352,6 +360,7 @@ async function notifyQueuePositions(businessId: string, queueId: string): Promis
     for (let idx = 0; idx < waiting.length; idx++) {
       const position = idx + 1;
       const ticket = waiting[idx];
+      if (isNonAppWalkinTicket(ticket)) continue;
       if (position === 2) {
         await createOrDedupeNotification({
           businessId,
@@ -384,8 +393,10 @@ async function notifyQueuePositions(businessId: string, queueId: string): Promis
 /**
  * Generates a unique ticket atomically via Firestore transaction.
  * - Online customer bookings enter the waiting queue immediately with a sequential queueNumber.
- * - Admin walk-in tickets are created in the inactive `issued` state (`queueNumber: null`)
- *   and only enter the waiting queue and receive a queueNumber when activated by a customer.
+ * - Admin MaSaRi-Customer tickets (`source: 'walkin'` default) are created in the inactive `issued`
+ *   state (`queueNumber: null`) and only enter the waiting queue when activated by a customer.
+ * - Admin Walk-in Customer tickets (`source: 'walkin'`, `immediateWalkin: true`) enter the waiting
+ *   queue immediately with a sequential queueNumber and an immutable callingCode for non-app guests.
  */
 export async function createTicket(params: {
   businessId: string;
@@ -393,11 +404,14 @@ export async function createTicket(params: {
   source: TicketSource;
   customerId?: string;
   customerName?: string;
+  immediateWalkin?: boolean;
 }): Promise<Ticket> {
   const currentUser = auth.currentUser;
   if (!currentUser) throw new Error('Authentication required');
 
-  const isWalkin = params.source === 'walkin';
+  const isImmediateWalkin = params.source === 'walkin' && Boolean(params.immediateWalkin);
+  const isIssuedWalkin = params.source === 'walkin' && !isImmediateWalkin;
+  const entersWaitingQueue = !isIssuedWalkin;
   const ticketId = uid('tk');
   const now = Date.now();
   const path = `businesses/${params.businessId}/tickets/${ticketId}`;
@@ -431,7 +445,7 @@ export async function createTicket(params: {
       }
       queueName = queue.name;
 
-      if (!isWalkin) {
+      if (entersWaitingQueue) {
         const displaySnap = await tx.get(
           doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
         );
@@ -457,8 +471,12 @@ export async function createTicket(params: {
         throw new Error('Unable to allocate unique ticket code');
       }
 
-      const initialStatus = isWalkin ? 'issued' : 'waiting';
-      const assignedQueueNumber = isWalkin ? null : (queue.ticketCounter || 0) + 1;
+      const initialStatus = isIssuedWalkin ? 'issued' : 'waiting';
+      const assignedQueueNumber = isIssuedWalkin ? null : (queue.ticketCounter || 0) + 1;
+      const assignedCallingCode =
+        isImmediateWalkin && assignedQueueNumber !== null
+          ? formatCallingCode(assignedQueueNumber)
+          : undefined;
 
       const ticketRef = doc(db, 'businesses', params.businessId, 'tickets', ticketId);
       const ticketPayload: Record<string, unknown> = {
@@ -476,7 +494,10 @@ export async function createTicket(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (params.customerId) {
+      if (assignedCallingCode) {
+        ticketPayload.callingCode = assignedCallingCode;
+      }
+      if (!isImmediateWalkin && params.customerId) {
         ticketPayload.customerId = params.customerId;
       }
       const cleanCustomerName = (params.customerName || '').trim().slice(0, SCHEMA_LIMITS.MAX_NAME_LEN);
@@ -484,7 +505,7 @@ export async function createTicket(params: {
         ticketPayload.customerName = cleanCustomerName;
       }
 
-      if (!isWalkin && assignedQueueNumber !== null) {
+      if (entersWaitingQueue && assignedQueueNumber !== null) {
         tx.update(queueRef, {
           ticketCounter: assignedQueueNumber,
           updatedAt: serverTimestamp(),
@@ -493,7 +514,7 @@ export async function createTicket(params: {
 
       tx.set(ticketRef, ticketPayload);
 
-      tx.set(doc(db, 'ticketCodes', uniqueCode), {
+      const codeIndexPayload: Record<string, unknown> = {
         code: uniqueCode,
         ticketId,
         businessId: params.businessId,
@@ -508,9 +529,13 @@ export async function createTicket(params: {
         window: '',
         joinedAt: now,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (assignedCallingCode) {
+        codeIndexPayload.callingCode = assignedCallingCode;
+      }
+      tx.set(doc(db, 'ticketCodes', uniqueCode), codeIndexPayload);
 
-      if (!isWalkin && params.customerId === currentUser.uid) {
+      if (params.source === 'online' && params.customerId === currentUser.uid) {
         tx.set(doc(db, 'users', currentUser.uid, 'ticketRefs', ticketId), {
           ticketId,
           businessId: params.businessId,
@@ -528,9 +553,10 @@ export async function createTicket(params: {
         branchId: queue.branchId,
         number: uniqueCode,
         queueNumber: assignedQueueNumber,
+        callingCode: assignedCallingCode,
         status: initialStatus,
         source: params.source,
-        customerId: params.customerId,
+        customerId: !isImmediateWalkin ? params.customerId : undefined,
         customerName: cleanCustomerName || undefined,
         createdBy: currentUser.uid,
         priority: false,
@@ -544,9 +570,11 @@ export async function createTicket(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  // Stage 2: Secondary post-booking sync only applies when the ticket actually enters the waiting queue.
-  // Admin-created `issued` walk-in tickets remain inactive until a customer activates them.
-  if (!isWalkin) {
+  // Stage 2: Secondary post-booking sync only applies when entering the waiting queue.
+  // - Online bookings send customer-facing notification.
+  // - Immediate non-app walk-ins sync the staff public display without creating customer alerts.
+  // - Admin-created `issued` walk-in tickets remain inactive until a customer activates them.
+  if (params.source === 'online') {
     try {
       const displaySnap = await getDoc(
         doc(db, 'businesses', params.businessId, 'publicDisplay', params.queueId)
@@ -567,6 +595,12 @@ export async function createTicket(params: {
       });
     } catch (secondaryError) {
       console.warn('Secondary post-booking sync warning (ticket already created):', secondaryError);
+    }
+  } else if (isImmediateWalkin) {
+    try {
+      await syncPublicDisplay(params.businessId, params.queueId);
+    } catch (secondaryError) {
+      console.warn('Secondary walk-in display sync warning (ticket already created):', secondaryError);
     }
   }
 
@@ -785,7 +819,7 @@ export async function callNextTicket(
     if (!calledTicket) return null;
     const claimed: Ticket = calledTicket;
 
-    if (await isBusinessNotificationsEnabled(businessId)) {
+    if (!isNonAppWalkinTicket(claimed) && (await isBusinessNotificationsEnabled(businessId))) {
       await createOrDedupeNotification({
         businessId,
         ticketId: claimed.id,
@@ -808,7 +842,7 @@ export async function callNextTicket(
 export async function recallTicket(businessId: string, ticket: Ticket): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
-    let recalled = false;
+    let recalledTicket: Ticket | null = null;
     await runTransaction(db, async (tx) => {
       const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
       const snap = await tx.get(ticketRef);
@@ -819,22 +853,23 @@ export async function recallTicket(businessId: string, ticket: Ticket): Promise<
         calledAt: Date.now(),
         updatedAt: serverTimestamp(),
       });
-      recalled = true;
+      recalledTicket = { ...live, id: snap.id };
     });
 
-    if (!recalled) return;
-    if (await isBusinessNotificationsEnabled(businessId)) {
+    if (!recalledTicket) return;
+    const recalled: Ticket = recalledTicket;
+    if (!isNonAppWalkinTicket(recalled) && (await isBusinessNotificationsEnabled(businessId))) {
       await createOrDedupeNotification({
         businessId,
         ticketId: ticket.id,
-        customerId: ticket.customerId,
+        customerId: recalled.customerId,
         type: 'recalled',
-        window: ticket.window,
+        window: recalled.window || ticket.window,
         ticketNumber: ticket.number,
         allowRecallUpdate: true,
       });
     }
-    await syncPublicDisplay(businessId, ticket.queueId);
+    await syncPublicDisplay(businessId, recalled.queueId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -880,7 +915,7 @@ export async function skipTicket(businessId: string, ticket: Ticket): Promise<vo
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
     let updatedQueueId = ticket.queueId;
-    let transitioned = false;
+    let skippedTicket: Ticket | null = null;
     await runTransaction(db, async (tx) => {
       const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
       const snap = await tx.get(ticketRef);
@@ -906,18 +941,21 @@ export async function skipTicket(businessId: string, ticket: Ticket): Promise<vo
         });
       }
       updatedQueueId = live.queueId;
-      transitioned = true;
+      skippedTicket = { ...live, id: snap.id };
     });
 
-    if (!transitioned) return;
-    await createOrDedupeNotification({
-      businessId,
-      ticketId: ticket.id,
-      customerId: ticket.customerId,
-      type: 'skipped',
-      ticketNumber: ticket.number,
-      allowRepeat: true,
-    });
+    if (!skippedTicket) return;
+    const skipped: Ticket = skippedTicket;
+    if (!isNonAppWalkinTicket(skipped)) {
+      await createOrDedupeNotification({
+        businessId,
+        ticketId: ticket.id,
+        customerId: skipped.customerId,
+        type: 'skipped',
+        ticketNumber: ticket.number,
+        allowRepeat: true,
+      });
+    }
     await notifyQueuePositions(businessId, updatedQueueId);
     await syncPublicDisplay(businessId, updatedQueueId);
   } catch (error) {
@@ -929,7 +967,7 @@ export async function completeTicket(businessId: string, ticket: Ticket): Promis
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   try {
     let updatedQueueId = ticket.queueId;
-    let transitioned = false;
+    let completedTicket: Ticket | null = null;
     await runTransaction(db, async (tx) => {
       const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
       const snap = await tx.get(ticketRef);
@@ -951,17 +989,20 @@ export async function completeTicket(businessId: string, ticket: Ticket): Promis
         });
       }
       updatedQueueId = live.queueId;
-      transitioned = true;
+      completedTicket = { ...live, id: snap.id };
     });
 
-    if (!transitioned) return;
-    await createOrDedupeNotification({
-      businessId,
-      ticketId: ticket.id,
-      customerId: ticket.customerId,
-      type: 'completed',
-      ticketNumber: ticket.number,
-    });
+    if (!completedTicket) return;
+    const completed: Ticket = completedTicket;
+    if (!isNonAppWalkinTicket(completed)) {
+      await createOrDedupeNotification({
+        businessId,
+        ticketId: ticket.id,
+        customerId: completed.customerId,
+        type: 'completed',
+        ticketNumber: ticket.number,
+      });
+    }
     await syncPublicDisplay(businessId, updatedQueueId);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -975,7 +1016,7 @@ export async function cancelTicket(
 ): Promise<void> {
   const path = `businesses/${businessId}/tickets/${ticket.id}`;
   let updatedQueueId = ticket.queueId;
-  let transitioned = false;
+  let cancelledTicket: Ticket | null = null;
   try {
     await runTransaction(db, async (tx) => {
       const ticketRef = doc(db, 'businesses', businessId, 'tickets', ticket.id);
@@ -1000,22 +1041,25 @@ export async function cancelTicket(
         });
       }
       updatedQueueId = live.queueId;
-      transitioned = true;
+      cancelledTicket = { ...live, id: snap.id };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
-  if (!transitioned) return;
+  if (!cancelledTicket) return;
+  const cancelled: Ticket = cancelledTicket;
 
   try {
-    await createOrDedupeNotification({
-      businessId,
-      ticketId: ticket.id,
-      customerId: ticket.customerId,
-      type: 'cancelled',
-      ticketNumber: ticket.number,
-    });
+    if (!isNonAppWalkinTicket(cancelled)) {
+      await createOrDedupeNotification({
+        businessId,
+        ticketId: ticket.id,
+        customerId: cancelled.customerId,
+        type: 'cancelled',
+        ticketNumber: ticket.number,
+      });
+    }
 
     if (asStaff) {
       await notifyQueuePositions(businessId, updatedQueueId);
@@ -1148,17 +1192,19 @@ export async function notifyQueueStatusChange(
 
     const type = nextStatus === 'paused' ? 'queuePaused' : 'queueResumed';
     await Promise.all(
-      waiting.map((t) =>
-        createOrDedupeNotification({
-          businessId,
-          ticketId: t.id,
-          customerId: t.customerId,
-          type,
-          queueName: queue.name,
-          ticketNumber: t.number,
-          allowRepeat: true,
-        })
-      )
+      waiting
+        .filter((t) => !isNonAppWalkinTicket(t))
+        .map((t) =>
+          createOrDedupeNotification({
+            businessId,
+            ticketId: t.id,
+            customerId: t.customerId,
+            type,
+            queueName: queue.name,
+            ticketNumber: t.number,
+            allowRepeat: true,
+          })
+        )
     );
     await syncPublicDisplay(businessId, queue.id);
   } catch (err) {

@@ -84,7 +84,10 @@ export const LiveQueuePage: React.FC = () => {
     try {
       const called = await callNextTicket(business.id, selectedQueue.id, windowNumber);
       if (called) {
-        toast(`${t('callNext')}: ${called.number}`, 'success');
+        const label = called.callingCode
+          ? `${called.number} (${t('callingCode')}: ${called.callingCode})`
+          : called.number;
+        toast(`${t('callNext')}: ${label}`, 'success');
       } else {
         toast(t('noWaitingTicket'), 'warning');
       }
@@ -263,6 +266,7 @@ export const LiveQueuePage: React.FC = () => {
                   </span>
                   <span>
                     {tk.number}
+                    {tk.callingCode ? ` · ${t('callingCode')}: ${tk.callingCode}` : ''}
                     {tk.window ? ` · ${t('window')} ${tk.window}` : ''}
                   </span>
                   <span className={`badge badge--${tk.status}`} style={{ fontSize: '9.5px' }}>
@@ -400,6 +404,16 @@ export const LiveQueuePage: React.FC = () => {
                     {tk.customerName && (
                       <>
                         <span>{tk.customerName}</span>
+                        <span>·</span>
+                      </>
+                    )}
+                    {tk.callingCode && (
+                      <>
+                        <span>{t('walkInBadge')}</span>
+                        <span>·</span>
+                        <span>
+                          {t('callingCode')}: <b>{tk.callingCode}</b>
+                        </span>
                         <span>·</span>
                       </>
                     )}

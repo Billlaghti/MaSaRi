@@ -23,6 +23,8 @@ export const CreateTicketPage: React.FC = () => {
   const [tickets, setTickets] = useState<Ticket[]>([]);
 
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [customerMode, setCustomerMode] = useState<'masari' | 'walkin'>('masari');
+  const [customerName, setCustomerName] = useState('');
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null);
   const [createdQueue, setCreatedQueue] = useState<Queue | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -49,10 +51,13 @@ export const CreateTicketPage: React.FC = () => {
     generatingRef.current = true;
     setGenerating(true);
     try {
+      const cleanName = customerName.trim();
       const ticket = await createTicket({
         businessId: business.id,
         queueId: queue.id,
         source: 'walkin',
+        customerName: cleanName || undefined,
+        immediateWalkin: customerMode === 'walkin',
       });
       toast(t('ticketCreated'), 'success');
       setCreatedTicket(ticket);
@@ -84,6 +89,38 @@ export const CreateTicketPage: React.FC = () => {
       {!createdTicket ? (
         <>
           <div style={{ marginTop: 18 }}>
+            <div className="role-tabs" style={{ maxWidth: 460, marginBottom: 10 }}>
+              <button
+                type="button"
+                className={`role-tab ${customerMode === 'masari' ? 'is-active' : ''}`}
+                onClick={() => setCustomerMode('masari')}
+              >
+                {t('masariCustomerOption')}
+              </button>
+              <button
+                type="button"
+                className={`role-tab ${customerMode === 'walkin' ? 'is-active' : ''}`}
+                onClick={() => setCustomerMode('walkin')}
+              >
+                {t('walkInCustomerOption')}
+              </button>
+            </div>
+            <p className="muted" style={{ fontSize: 12.5, margin: '0 0 14px' }}>
+              {customerMode === 'walkin' ? t('walkInCustomerHint') : t('masariCustomerHint')}
+            </p>
+            <div className="field" style={{ maxWidth: 460, marginBottom: 16 }}>
+              <label>
+                {t('customerName')} <span className="muted">({t('optional')})</span>
+              </label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder={`${t('customerName')} (${t('optional')})`}
+                maxLength={100}
+              />
+            </div>
+
             <div className="section-title mt-0">{t('selectBranch')}</div>
             <div className="step-list">
               {branches.length === 0 ? (
@@ -171,16 +208,46 @@ export const CreateTicketPage: React.FC = () => {
         <div style={{ marginTop: 22, maxWidth: 460 }}>
           <div className="ticket-stub fade-in">
             <div className="ticket-stub__top">
-              <div className="ticket-sub">{t('walkInTicket')}</div>
+              <div className="ticket-sub">
+                {createdTicket.callingCode ? t('walkInCustomerOption') : t('walkInTicket')}
+              </div>
               <div className="ticket-number">{createdTicket.number}</div>
               <div className="ticket-sub">
                 {lang === 'ar' && createdQueue?.nameAr
                   ? createdQueue.nameAr
                   : createdQueue?.name}
+                {createdTicket.customerName ? ` · ${createdTicket.customerName}` : ''}
               </div>
             </div>
             <div className="ticket-stub__divider" />
             <div className="ticket-stub__bottom">
+              {createdTicket.callingCode && (
+                <div
+                  className="card"
+                  style={{
+                    textAlign: 'center',
+                    marginBottom: 14,
+                    padding: '12px 14px',
+                    borderStyle: 'dashed',
+                  }}
+                >
+                  <div className="muted" style={{ fontSize: 11.5, letterSpacing: '0.08em' }}>
+                    {t('callingCodeUpper')}
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-display)',
+                      fontSize: 34,
+                      fontWeight: 700,
+                      color: 'var(--accent-teal)',
+                      lineHeight: 1.15,
+                      marginTop: 4,
+                    }}
+                  >
+                    {createdTicket.callingCode}
+                  </div>
+                </div>
+              )}
               <div className="flex-between">
                 <span className="muted">{t('status')}</span>
                 <span className={`badge badge--${createdTicket.status}`}>
@@ -192,7 +259,10 @@ export const CreateTicketPage: React.FC = () => {
                 type="button"
                 className="btn btn--primary btn--block"
                 style={{ marginTop: 16 }}
-                onClick={() => setCreatedTicket(null)}
+                onClick={() => {
+                  setCreatedTicket(null);
+                  setCustomerName('');
+                }}
               >
                 {t('generateAnother')}
               </button>

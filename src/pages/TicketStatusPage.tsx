@@ -173,6 +173,8 @@ export const TicketStatusPage: React.FC = () => {
   const effectiveWindow = ticket?.window || ticketCodeDoc?.window || '';
   const effectiveNumber = ticket?.number || ticketCodeDoc?.code || codeParam || '';
   const effectiveQueueNumber = ticket?.queueNumber ?? ticketCodeDoc?.queueNumber ?? null;
+  const effectiveCallingCode = ticket?.callingCode || ticketCodeDoc?.callingCode || '';
+  const isWalkinCallingTicket = Boolean(effectiveCallingCode);
   const effectiveJoinedAt = ticket?.joinedAt || ticketCodeDoc?.joinedAt || Date.now();
   const effectiveTicketId = ticket?.id || ticketCodeDoc?.ticketId || ticketIdParam;
   const effectiveBizId = ticket?.businessId || ticketCodeDoc?.businessId || bizIdParam;
@@ -387,7 +389,8 @@ export const TicketStatusPage: React.FC = () => {
     pos = deriveWaitingPositionFromNotifications(notifications);
   }
   const eta = pos > 0 ? estimateWaitMinutes(pos, queue?.avgServiceMin || 5) : null;
-  const qrPayload = effectiveNumber ? buildTicketQrPayload(effectiveNumber) : '';
+  const qrPayload =
+    effectiveNumber && !isWalkinCallingTicket ? buildTicketQrPayload(effectiveNumber) : '';
   const unreadCount = notifications.filter((n) => !n.read).length;
 
   const canCancel = Boolean(
@@ -624,6 +627,14 @@ export const TicketStatusPage: React.FC = () => {
                   </div>
                 </div>
 
+                {isWalkinCallingTicket && (
+                  <div className="walkin-calling-stub" style={{ marginTop: 18 }}>
+                    <div className="walkin-calling-stub__label">{t('callingCodeUpper')}</div>
+                    <div className="walkin-calling-stub__code">{effectiveCallingCode}</div>
+                    <div className="walkin-calling-stub__note">{t('rememberCallingCode')}</div>
+                  </div>
+                )}
+
                 {qrPayload && (
                   <div className="ticket-qr" style={{ marginTop: 18 }}>
                     <TicketQrCanvas payload={qrPayload} />
@@ -687,6 +698,28 @@ export const TicketStatusPage: React.FC = () => {
                   <span>#{effectiveQueueNumber}</span>
                 </div>
               )}
+              {isWalkinCallingTicket && (
+                <>
+                  <div className="print-ticket__row">
+                    <span>{t('currentServing')}</span>
+                    <span>{servingNumber}</span>
+                  </div>
+                  <div className="print-ticket__row">
+                    <span>{t('customersAhead')}</span>
+                    <span>{effectiveStatus === 'waiting' && pos > 0 ? pos : '—'}</span>
+                  </div>
+                  <div className="print-ticket__row">
+                    <span>{t('estWait')}</span>
+                    <span>
+                      {effectiveStatus === 'waiting' && eta ? `~${eta} ${t('minutes')}` : '—'}
+                    </span>
+                  </div>
+                  <div className="print-ticket__row">
+                    <span>{t('window')}</span>
+                    <span>{effectiveWindow || t('none')}</span>
+                  </div>
+                </>
+              )}
               <div className="print-ticket__row">
                 <span>Date</span>
                 <span>{new Date(effectiveJoinedAt).toLocaleDateString()}</span>
@@ -695,12 +728,25 @@ export const TicketStatusPage: React.FC = () => {
                 <span>Time</span>
                 <span>{new Date(effectiveJoinedAt).toLocaleTimeString()}</span>
               </div>
-              {qrPayload && (
-                <div className="print-ticket__qr">
-                  <TicketQrCanvas payload={qrPayload} />
-                </div>
+              {isWalkinCallingTicket ? (
+                <>
+                  <div className="print-ticket__cut" />
+                  <div className="print-ticket__calling">
+                    <div className="print-ticket__calling-label">{t('callingCodeUpper')}</div>
+                    <div className="print-ticket__calling-code">{effectiveCallingCode}</div>
+                    <div className="print-ticket__calling-note">{t('rememberCallingCode')}</div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {qrPayload && (
+                    <div className="print-ticket__qr">
+                      <TicketQrCanvas payload={qrPayload} />
+                    </div>
+                  )}
+                  <div className="print-ticket__footer">{t('appName')}</div>
+                </>
               )}
-              <div className="print-ticket__footer">{t('appName')}</div>
             </div>
           </>
         ) : null}

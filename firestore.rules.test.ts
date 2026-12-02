@@ -92,4 +92,12 @@ describe('Firestore security rules invariants (MaSaRi)', () => {
       'getAfter(/databases/$(database)/documents/businesses/$(existing().businessId)/queues/$(existing().queueId)).data.ticketCounter == incoming().queueNumber'
     );
   });
+
+  it('allows staff immediate walk-in waiting tickets with immutable callingCode while forbidding callingCode on customer/issued tickets', () => {
+    expect(rulesContent).toContain('function isValidCallingCode(code)');
+    expect(rulesContent).toContain("&& 'callingCode' in incoming()");
+    expect(rulesContent).toContain('&& isValidCallingCode(incoming().callingCode)');
+    expect(rulesContent).toContain("!('callingCode' in incoming())");
+    expect(rulesContent).toContain("incoming().get('callingCode', '') == existing().get('callingCode', '')");
+  });
 });
